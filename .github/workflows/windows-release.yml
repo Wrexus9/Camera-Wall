@@ -63,7 +63,16 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & (Join-Path $target '.venv/Scripts/python.exe') -c "import tkinter; assert tkinter.Tcl().eval('info patchlevel')"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (!(Test-Path (Join-Path $target 'CameraWall.exe'))) { throw 'Missing desktop launcher.' }
+
+      - name: Verify Windows window, launcher and shortcut icons
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'CameraWallInstallerTest'
+          $python = Join-Path $target '.venv/Scripts/python.exe'
+          & $python -m pip install -r requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python installer/smoke_windows_icon.py $target
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
         with:

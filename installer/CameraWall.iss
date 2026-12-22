@@ -27,4 +27,4 @@ Source: "..\release-stage\app\*"; DestDir: "{app}"; Flags: ignoreversion recurse
 Source: "..\release-stage\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\Camera Wall"; Filename: "{app}\CameraWall.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\Camera Wall"; Filename: "{app}\CameraWall.exe"; WorkingDir: "{app}"; IconFilename: "{app}\CameraWall.exe"; AppUserModelID: "CameraWall.Desktop"

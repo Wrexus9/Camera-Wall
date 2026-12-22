@@ -1150,7 +1150,7 @@ MOBILE_HTML = """<!doctype html>
 <title>Camera Wall</title><link rel="icon" href="/icon.png">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/app.css">
 <script defer src="/app.js"></script></head>
-<body data-mobile-max="30"><main><header><img src="/icon.png" alt=""><div><h1>Camera Wall <small class="mobile-version">v1.3.1</small></h1><p id="connection" role="status">Connecting…</p></div></header>
+<body data-mobile-max="30"><main><header><img src="/icon.png" alt=""><div><h1>Camera Wall <small class="mobile-version">v1.3.2</small></h1><p id="connection" role="status">Connecting…</p></div></header>
 <div class="controls"><label>Streaming profile<select id="profile"><option value="manual">Manual</option><option value="wifi">Home Wi-Fi</option><option value="cellular">Cellular</option><option value="low">Low bandwidth</option></select></label><button id="save-profile" type="button">Save profile</button><label>Camera group<select id="group"><option>All</option></select></label>
 <label class="check"><input type="checkbox" id="hide"> Hide offline</label>
 <label>Resolution<select id="quality"><option value="low">320 × 180</option><option value="balanced" selected>640 × 360</option><option value="high">960 × 540</option><option value="full">1280 × 720</option></select></label>
@@ -1198,7 +1198,7 @@ main.focus-view .preview img,main.focus-view .preview video{max-width:100%;max-h
 
 MOBILE_MANIFEST = """{"name":"Camera Wall","short_name":"Camera Wall","id":"/","start_url":"/","scope":"/","display":"standalone","background_color":"#101419","theme_color":"#101419","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png","purpose":"any"}]}"""
 
-MOBILE_SW = """const CACHE='camera-wall-ui-1.3.1';
+MOBILE_SW = """const CACHE='camera-wall-ui-1.3.2';
 self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
  for(const k of await caches.keys())if(k.startsWith('camera-wall-ui-'))await caches.delete(k);

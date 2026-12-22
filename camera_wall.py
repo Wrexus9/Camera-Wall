@@ -104,17 +104,7 @@ def load_window_settings():
 
 
 def set_window_icon(root):
-    if os.name == "nt":
-        icon = next((directory / "CameraWall.ico" for directory in (ROOT, ROOT.parent)
-                     if (directory / "CameraWall.ico").is_file()), None)
-        if icon is not None:
-            try:
-                root.iconbitmap(default=str(icon))
-                root.iconbitmap(str(icon))
-                return
-            except tk.TclError:
-                pass
-
+    # Use the app artwork for Tk windows in both installed and updated copies.
     image = camera_wall_logo()
     icons = [ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS), master=root)
              for size in (16, 32, 48, 256)]
@@ -144,7 +134,7 @@ def set_taskbar_pin_target(root):
         import pywintypes
         import win32con
         import win32gui
-        from win32com.propsys import propsys
+        from win32com.propsys import propsys, pscon
     except ImportError:
         return
 
@@ -152,17 +142,14 @@ def set_taskbar_pin_target(root):
         # Tk's widget handle belongs to the client area. The taskbar uses its wrapper.
         hwnd = win32gui.GetAncestor(root.winfo_id(), win32con.GA_ROOT)
         store = propsys.SHGetPropertyStoreForWindow(hwnd, propsys.IID_IPropertyStore)
-        properties = {
-            "RelaunchCommand": subprocess.list2cmdline([str(launcher)]),
-            "RelaunchDisplayNameResource": "Camera Wall",
-        }
-        icon = launcher.with_suffix(".ico")
-        if icon.is_file():
-            properties["RelaunchIconResource"] = f"{icon},0"
-        # Setting the window ID tells the taskbar to refresh its launch properties.
-        properties["ID"] = WINDOWS_APP_ID
-        for name, value in properties.items():
-            key = propsys.PSGetPropertyKeyFromName(f"System.AppUserModel.{name}")
+        properties = (
+            # Explorer takes the shortcut icon from the launcher executable.
+            (pscon.PKEY_AppUserModel_RelaunchCommand, subprocess.list2cmdline([str(launcher)])),
+            (pscon.PKEY_AppUserModel_RelaunchDisplayNameResource, "Camera Wall"),
+            # Write the ID last so the taskbar refresh sees the other properties.
+            (pscon.PKEY_AppUserModel_ID, WINDOWS_APP_ID),
+        )
+        for key, value in properties:
             store.SetValue(key, propsys.PROPVARIANTType(value, pythoncom.VT_LPWSTR))
     except (pywintypes.error, pywintypes.com_error):
         pass
