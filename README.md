@@ -114,6 +114,8 @@ python3 -m venv .venv
 
 Camera Wall checks the latest stable GitHub Release on launch. In **Updates**, select **Check for updates** to check manually. When you approve an update, Camera Wall downloads the versioned update ZIP, verifies its SHA-256 digest from GitHub, and restarts. The **Check GitHub for updates on launch** checkbox controls the startup check.
 
+The [release history archive](docs/release-history/README.md) covers versions 1.0.0 through 1.2.12. Current releases and their notes are on [GitHub Releases](https://github.com/Wrexus9/Camera-Wall/releases).
+
 To report a problem, choose **Report a bug**, review the public report details, and submit it directly. Use your own fine-grained GitHub token scoped to this repository with Issues write permission. GitHub controls whether your account can create a token for the repository. If token setup is unavailable, use **Review on GitHub** to open the prefilled report and submit it with your GitHub account. **Remember token on this PC** stores it in Windows Credential Manager. Camera Wall includes its version, OS version and current layout. Keep credentials, IP addresses, screenshots and private details out of your description.
 
 For maintainers, the Windows build workflow packages the installer and the separate update ZIP. Run it manually to test packaging, or push a stable `v<version>` tag matching `version.json` to publish both assets in a GitHub Release.
