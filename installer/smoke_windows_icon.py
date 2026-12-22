@@ -64,12 +64,16 @@ def verify_installation(target):
         (settings / "window.json").write_text(json.dumps({"size": [1180, 775], "maximized": True}))
         env = {**os.environ, "LOCALAPPDATA": profile}
         process = subprocess.Popen([str(launcher)], env=env)
-        hwnd = find_window(f"Camera Wall {version}")
+        hwnd = None
         try:
+            hwnd = find_window(f"Camera Wall {version}")
             _, owner_pid = win32process.GetWindowThreadProcessId(hwnd)
-            with win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ,
-                                      False, owner_pid) as owner:
+            owner = win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ,
+                                         False, owner_pid)
+            try:
                 owner_image = Path(win32process.GetModuleFileNameEx(owner, 0))
+            finally:
+                owner.Close()
             assert owner_pid == process.pid and owner_image == launcher, f"Window belongs to {owner_image}"
             for icon_kind in (win32con.ICON_SMALL, win32con.ICON_BIG):
                 icon = win32gui.SendMessage(hwnd, win32con.WM_GETICON, icon_kind, 0)
@@ -79,8 +83,13 @@ def verify_installation(target):
             command = subprocess.list2cmdline([str(launcher)])
             assert properties.GetValue(pscon.PKEY_AppUserModel_RelaunchCommand).GetValue() == command
         finally:
-            win32gui.SendMessage(hwnd, win32con.WM_CLOSE, 0, 0)
-            process.wait(timeout=15)
+            if hwnd is not None:
+                win32gui.SendMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait(timeout=5)
 
 
 if __name__ == "__main__":
