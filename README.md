@@ -1,6 +1,6 @@
 # Camera Wall
 
-Camera Wall is a desktop viewer for Tapo cameras and Creality printer cameras. It opens your video feeds directly from their addresses, so a wall can show both types at once. Video feeds connect over your local network. The desktop app checks GitHub for software updates and can submit public issues.
+Camera Wall is a desktop viewer for Tapo cameras, Creality and FlashForge Creator 5 Pro printer cameras, and Android phones running IP Webcam. It displays their video feeds together over your local network. The desktop app checks GitHub for software updates and can submit public issues.
 
 ## Install on Windows
 
@@ -55,6 +55,14 @@ The bridge connects to the printer on port 8000 and exposes its converted feed o
 
 If Camera Wall and go2rtc’s viewer both show no frames, close Camera Wall, Creality Print, and any standalone go2rtc instance. Double-click **Test-K1-Max-Camera.cmd**, enter the printer’s local IPv4 address in the browser, and select **Test camera**. The test sends a video-only WebRTC offer directly to the printer and shows whether it answers or delivers video. Press **Ctrl+C** in the test window when finished.
 
+## Add a FlashForge Creator 5 Pro camera
+
+1. Make sure your PC can reach the printer on your local network.
+2. In Camera Wall, choose **Add camera → FlashForge Creator 5 Pro**. Enter a display name and the printer's local IP address. Leave the username and password blank for the standard camera stream.
+3. Save the camera. It appears in **Printers** when the camera group is set to **Automatic**.
+
+The preset opens `http://PRINTER-IP:8080/?action=stream`. If the feed is blank or choppy, try the same URL in VLC to check playback directly from the printer.
+
 ## Use the dashboard
 
 - Leave the layout on **Auto**, or choose one to four columns.
@@ -86,7 +94,7 @@ python3 -m venv .venv
 ## Camera groups
 
 - Use **Camera group** below the header to switch between **All**, **Security**, **Printers**, and your own groups. The selection is restored when Camera Wall reopens.
-- In **Edit**, choose a group or type a new group name. **Automatic** puts Tapo cameras in **Security**, Creality presets in **Printers**, and Android phones and custom URLs in **Ungrouped**. Assign a printer using a custom URL to **Printers** manually.
+- In **Edit**, choose a group or type a new group name. **Automatic** puts Tapo cameras in **Security**, Creality and FlashForge presets in **Printers**, and Android phones and custom URLs in **Ungrouped**. Assign a printer using a custom URL to **Printers** manually.
 - Hiding a group pauses cameras that only display live video. Cameras with motion recording enabled stay connected and can save clips in the background.
 
 
