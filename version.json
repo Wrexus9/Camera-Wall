@@ -1,7 +1,8 @@
 {
-  "version": "1.3.2",
+  "version": "1.3.3",
   "bootstrap": 1,
   "changes": [
-    "Restores the Camera Wall icon on the Windows window and taskbar and associates the installer shortcut with the running app."
+    "The Camera Wall executable now owns the desktop window so Windows can use its icon and group it with the Camera Wall shortcut.",
+    "Run the Windows installer once to replace the launcher on an existing installation."
   ]
 }

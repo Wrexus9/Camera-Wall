@@ -69,7 +69,8 @@ def verify_installation(target):
             _, owner_pid = win32process.GetWindowThreadProcessId(hwnd)
             with win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ,
                                       False, owner_pid) as owner:
-                print(f"The running window belongs to {Path(win32process.GetModuleFileNameEx(owner, 0)).name}")
+                owner_image = Path(win32process.GetModuleFileNameEx(owner, 0))
+            assert owner_pid == process.pid and owner_image == launcher, f"Window belongs to {owner_image}"
             for icon_kind in (win32con.ICON_SMALL, win32con.ICON_BIG):
                 icon = win32gui.SendMessage(hwnd, win32con.WM_GETICON, icon_kind, 0)
                 assert icon, f"Window icon missing for WM_GETICON type {icon_kind}"

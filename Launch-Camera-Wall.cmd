@@ -52,10 +52,12 @@ if errorlevel 1 goto ffmpeg_failed
 
 :launch
 type nul > ".venv\.camera-wall-ready"
-if /i "%~1"=="--demo" (
-    start "" ".venv\Scripts\pythonw.exe" "boot_camera_wall.py" --demo
+set "camera_wall_flag="
+if /i "%~1"=="--demo" set "camera_wall_flag=--demo"
+if exist "CameraWall.exe" (
+    start "" "CameraWall.exe" %camera_wall_flag%
 ) else (
-    start "" ".venv\Scripts\pythonw.exe" "boot_camera_wall.py"
+    start "" ".venv\Scripts\pythonw.exe" "boot_camera_wall.py" %camera_wall_flag%
 )
 if errorlevel 1 goto failed
 exit /b 0

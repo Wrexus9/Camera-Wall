@@ -2308,7 +2308,11 @@ class Wall:
 def finish_update(staging, release):
     try:
         activate(staging, release)
-        subprocess.Popen([sys.executable, str(ROOT / "boot_camera_wall.py"), "--skip-startup-update"], cwd=ROOT)
+        launcher = ROOT / "CameraWall.exe"
+        command = [str(launcher)] if os.name == "nt" and launcher.is_file() else [
+            sys.executable, str(ROOT / "boot_camera_wall.py")
+        ]
+        subprocess.Popen([*command, "--skip-startup-update"], cwd=ROOT)
     except (OSError, ValueError) as error:
         show_install_error(error)
     finally:

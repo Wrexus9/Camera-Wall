@@ -42,7 +42,7 @@ jobs:
           $icon = Join-Path $PWD 'release-stage\app\CameraWall.ico'
           $launcher = Join-Path $PWD 'release-stage\app\CameraWall.exe'
           $source = Join-Path $PWD 'installer\CameraWallLauncher.cs'
-          & $csc /nologo /target:winexe /reference:System.Windows.Forms.dll "/win32icon:$icon" "/out:$launcher" $source
+          & $csc /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll "/win32icon:$icon" "/out:$launcher" $source
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (!(Test-Path $iscc)) {
