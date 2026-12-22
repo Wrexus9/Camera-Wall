@@ -2,6 +2,18 @@
 
 Camera Wall is a desktop viewer for Tapo cameras, Creality and FlashForge Creator 5 Pro printer cameras, and Android phones running IP Webcam. It displays their video feeds together over your local network. The desktop app checks GitHub for software updates and can submit public issues.
 
+## Screenshots
+
+Both screenshots use generated demo feeds.
+
+### Desktop dashboard
+
+![Camera Wall desktop dashboard with the camera group sidebar and two demo feeds in a resizable layout](docs/screenshots/desktop-dashboard.png)
+
+### Mobile viewer
+
+<img src="docs/screenshots/mobile-viewer.png" alt="Camera Wall mobile viewer in portrait mode with streaming controls and two demo feeds" width="360">
+
 ## Install on Windows
 
 Download **Camera_Wall_Setup_x64.exe** from [GitHub Releases](https://github.com/Wrexus9/Camera-Wall/releases/latest). Run the installer, then start Camera Wall from the Start menu. The installer includes Python. The first launch uses the internet to set up the local environment and fetch FFmpeg if needed.
