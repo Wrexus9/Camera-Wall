@@ -141,6 +141,16 @@ def set_taskbar_pin_target(root):
     try:
         # Tk's widget handle belongs to the client area. The taskbar uses its wrapper.
         hwnd = win32gui.GetAncestor(root.winfo_id(), win32con.GA_ROOT)
+        if not hasattr(root, "_launcher_icons"):
+            large, small = win32gui.ExtractIconEx(str(launcher), 0)
+            # Retain the handles for the window lifetime and reuse them on remap.
+            root._launcher_icons = tuple(
+                (kind, icons[0]) for kind, icons in
+                ((win32con.ICON_BIG, large), (win32con.ICON_SMALL, small)) if icons
+            )
+        for kind, icon in root._launcher_icons:
+            win32gui.SendMessage(hwnd, win32con.WM_SETICON, kind, icon)
+
         store = propsys.SHGetPropertyStoreForWindow(hwnd, propsys.IID_IPropertyStore)
         properties = (
             # Explorer takes the shortcut icon from the launcher executable.

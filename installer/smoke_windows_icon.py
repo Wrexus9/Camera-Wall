@@ -39,7 +39,8 @@ def verify_installation(target):
         set_taskbar_pin_target(root)
         hwnd = win32gui.GetAncestor(root.winfo_id(), win32con.GA_ROOT)
         for icon_kind in (win32con.ICON_SMALL, win32con.ICON_BIG):
-            assert win32gui.SendMessage(hwnd, win32con.WM_GETICON, icon_kind, 0), "Window icon missing"
+            icon = win32gui.SendMessage(hwnd, win32con.WM_GETICON, icon_kind, 0)
+            assert icon, f"Window icon missing for WM_GETICON type {icon_kind}"
         properties = propsys.SHGetPropertyStoreForWindow(hwnd, propsys.IID_IPropertyStore)
         assert properties.GetValue(pscon.PKEY_AppUserModel_ID).GetValue() == WINDOWS_APP_ID
         command = subprocess.list2cmdline([str(launcher)])
