@@ -39,7 +39,10 @@ jobs:
           python -c "from camera_wall import camera_wall_logo; camera_wall_logo().save('release-stage/app/CameraWall.ico')"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          & $csc /nologo /target:winexe /reference:System.Windows.Forms.dll /win32icon:release-stage/app/CameraWall.ico /out:release-stage/app/CameraWall.exe installer/CameraWallLauncher.cs
+          $icon = Join-Path $PWD 'release-stage\app\CameraWall.ico'
+          $launcher = Join-Path $PWD 'release-stage\app\CameraWall.exe'
+          $source = Join-Path $PWD 'installer\CameraWallLauncher.cs'
+          & $csc /nologo /target:winexe /reference:System.Windows.Forms.dll "/win32icon:$icon" "/out:$launcher" $source
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (!(Test-Path $iscc)) {
