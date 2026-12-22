@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.camera-wall-update/
+.runtime/
+runtime/
+release-stage/
+dist/
+settings.json
+window.json
+group-layouts.json
+performance.json
+mobile.json
+*.mp4
+*.env
