@@ -5,6 +5,7 @@ import heapq
 import io
 import re
 import stat
+import struct
 import subprocess
 import threading
 import uuid
@@ -21,6 +22,7 @@ TAIL_SECONDS = 10
 MAX_CLIP_SECONDS = 600
 ANALYSIS_SIZE = (160, 90)
 RECORDING_SIZE = (1280, 720)
+RECORDING_PREVIEW_SIZE = (320, 180)
 SENSITIVITY = {"Low": 0.075, "Normal": 0.025, "High": 0.01}
 CHANGE_TABLE = [255 if value >= 24 else 0 for value in range(256)]
 CLIP_DATE = "%Y-%m-%d_%H-%M-%S"
@@ -109,6 +111,7 @@ def delete_expired_recordings(folder, cutoff):
     for path in expired_recordings(folder, cutoff):
         try:
             path.unlink(missing_ok=True)
+            recording_preview_path(path).unlink(missing_ok=True)
         except OSError:
             failures += 1
     return failures
@@ -139,6 +142,80 @@ def recent_recordings(folder, camera_id, legacy_name, limit=50):
         return heapq.nlargest(limit, matches(), key=lambda clip: (clip[0], clip[1].name))
     except FileNotFoundError:
         return []
+
+
+def recording_preview_path(path):
+    return path.with_suffix(".preview.jpg")
+
+
+def mp4_boxes(file, limit):
+    """Walk box headers without reading or buffering the video payload."""
+    while (start := file.tell()) + 8 <= limit:
+        header = file.read(8)
+        if len(header) != 8:
+            return
+        size, kind = struct.unpack(">I4s", header)
+        if size == 1:
+            extended = file.read(8)
+            if len(extended) != 8:
+                return
+            size = int.from_bytes(extended, "big")
+        elif size == 0:
+            size = limit - start
+        end = start + size
+        if not file.tell() <= end <= limit:
+            return
+        yield kind, end
+        file.seek(end)
+
+
+def recording_details(path):
+    """Return MP4 duration in seconds and on-disk bytes for a finalized clip."""
+    size = path.stat().st_size
+    with path.open("rb") as file:
+        for kind, end in mp4_boxes(file, size):
+            if kind != b"moov":
+                continue
+            for child, child_end in mp4_boxes(file, end):
+                if child != b"mvhd":
+                    continue
+                header = file.read(min(32, child_end - file.tell()))
+                if len(header) >= 20 and header[0] == 0:
+                    timescale, duration = struct.unpack_from(">II", header, 12)
+                    unknown = 0xffffffff
+                elif len(header) >= 32 and header[0] == 1:
+                    timescale, duration = struct.unpack_from(">IQ", header, 20)
+                    unknown = 0xffffffffffffffff
+                else:
+                    break
+                return (duration / timescale if timescale and duration != unknown else None), size
+    return None, size
+
+
+def recording_preview(path, ffmpeg, duration):
+    preview = recording_preview_path(path)
+    try:
+        with preview.open("rb") as file:
+            data = file.read(262_145)
+        if 0 < len(data) <= 262_144:
+            return data
+    except OSError:
+        pass
+    if not ffmpeg:
+        return None
+    # Older clips have no trigger image. Seek past the pre-roll when possible.
+    position = min(PRE_SECONDS, max(0, duration - 0.2)) if duration else 0
+    try:
+        result = subprocess.run([
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", str(position),
+            "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", str(path), "-frames:v", "1",
+            "-vf", "scale=320:180:force_original_aspect_ratio=decrease", "-an", "-c:v", "mjpeg",
+            "-f", "image2pipe", "pipe:1",
+        ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
+           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
 
 
 class MotionRecorder:
@@ -188,12 +265,17 @@ class MotionRecorder:
                 pass
             self.thread.join(1)
 
-    def _open_clip(self, now):
+    def _open_clip(self, now, trigger):
         self.folder.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime(CLIP_DATE)
         filename = f"{self.name}_{stamp}_{uuid.uuid4().hex[:8]}{self.clip_tag}"
         self.part = self.folder / f".{filename}.part.mp4"
         self.destination = self.folder / f"{filename}.mp4"
+        preview = trigger.copy()
+        preview.thumbnail(RECORDING_PREVIEW_SIZE, Image.Resampling.BILINEAR)
+        buffer = io.BytesIO()
+        preview.save(buffer, format="JPEG", quality=83)
+        self.trigger_preview = buffer.getvalue()
         self.hardware = self.prefer_nvenc and nvenc_available(self.ffmpeg)
         self.process = subprocess.Popen([
             self.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -236,6 +318,17 @@ class MotionRecorder:
             if process.wait(timeout=3) != 0:
                 raise OSError("The recording encoder failed.")
             self.part.replace(self.destination)
+            pending_preview = recording_preview_path(self.part)
+            try:
+                pending_preview.write_bytes(self.trigger_preview)
+                pending_preview.replace(recording_preview_path(self.destination))
+            except OSError:
+                pass
+            finally:
+                try:
+                    pending_preview.unlink(missing_ok=True)
+                except OSError:
+                    pass
         except subprocess.TimeoutExpired as error:
             process.kill()
             process.wait()
@@ -283,7 +376,7 @@ class MotionRecorder:
             self._finish_clip()
 
         if self.process is None and self.last_motion and now - self.last_motion < TAIL_SECONDS:
-            self._open_clip(now)
+            self._open_clip(now, image)
         if image.size != RECORDING_SIZE:
             image = image.resize(RECORDING_SIZE, Image.Resampling.BILINEAR)
         buffer = io.BytesIO()

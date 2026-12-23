@@ -31,7 +31,9 @@ from updates import (
     download_github_update, latest_github_update, stage_package, startup_updates_enabled,
     submit_bug_report,
 )
-from motion import SENSITIVITY, camera_slug, delete_expired_recordings, expired_recordings, recent_recordings, nvenc_available
+from motion import (RECORDING_PREVIEW_SIZE, SENSITIVITY, camera_slug, delete_expired_recordings,
+                    expired_recordings, nvenc_available, recent_recordings, recording_details,
+                    recording_preview)
 from streams import (
     ANDROID, CREALITY, CREALITY_WEBRTC, CUSTOM, DEMO, FLASHFORGE, FOCUS_SIZE, GRID_SIZE, PROFILES, TAPO, Camera, Feed, MobileViewer, MOBILE_PORT, DESKTOP_FRAME_RATES, OnvifPanTilt, ensure_tailscale_serve,
 )
@@ -45,6 +47,7 @@ MUTED = "#a6b4c5"
 ACCENT = "#a594f8"
 GOOD = "#79dbb0"
 WARN = "#f4c378"
+OFFLINE = "#ff848d"
 FONT = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
 
 CONFIG_ROOT = Path(os.environ.get("LOCALAPPDATA") or
@@ -227,6 +230,25 @@ def label(parent, content="", color=TEXT, size=10, bold=False, bg=BG, **kwargs):
     )
 
 
+def clip_duration_text(seconds):
+    if seconds is None:
+        return "—"
+    minutes, remainder = divmod(round(seconds * 10), 600)
+    seconds, tenths = divmod(remainder, 10)
+    hours, minutes = divmod(minutes, 60)
+    clock = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+    return f"{clock}.{tenths}" if tenths else clock
+
+
+def clip_size_text(size):
+    if size is None:
+        return "—"
+    for unit, divisor in (("GiB", 1024 ** 3), ("MiB", 1024 ** 2), ("KiB", 1024)):
+        if size >= divisor:
+            return f"{size / divisor:.1f} {unit}"
+    return f"{size} B"
+
+
 def after_clicks(widget, count, action):
     clicks = 0
     previous = 0
@@ -252,15 +274,6 @@ def show_test_pattern(panel, title):
     pattern.create_text(168, 80, text="CAMERA WALL BROADCASTING SERVICE", fill=TEXT, font=(FONT, 9, "bold"))
     pattern.bind("<Button-1>", lambda event: pattern.destroy())
     return pattern
-
-
-def show_centered(dialog, parent, size=None):
-    dialog.update_idletasks()
-    width, height = size or (dialog.winfo_reqwidth(), dialog.winfo_reqheight())
-    x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
-    y = parent.winfo_rooty() + (parent.winfo_height() - height) // 2
-    dialog.geometry(f"{width}x{height}+{x}+{y}")
-    dialog.deiconify()
 
 
 def theme(root):
@@ -298,6 +311,7 @@ def theme(root):
     style.configure("Treeview.Heading", background=PANEL, foreground=TEXT)
     style.map("Treeview", background=[("selected", "#373354")],
               foreground=[("selected", TEXT)])
+    style.map("CameraList.Treeview", foreground=[("disabled", MUTED)])
     style.configure("Vertical.TScrollbar", background=PANEL, troughcolor=BG,
                     bordercolor=BG, arrowcolor=MUTED)
     root.option_add("*TCombobox*Listbox.background", PANEL)
@@ -306,14 +320,36 @@ def theme(root):
     root.option_add("*TCombobox*Listbox.selectForeground", TEXT)
 
 
-class CameraDialog(tk.Toplevel):
+class SidebarPanel(tk.Frame):
+    def __init__(self, wall, title):
+        super().__init__(wall.sidebar_view, bg=BG, padx=14, pady=12)
+        self.wall = wall
+        self.callbacks = set()
+        label(self, title, size=15, bold=True, wraplength=415, justify="left").pack(anchor="w", pady=(0, 10))
+        wall.open_sidebar_panel(self)
+
+    def call_later(self, delay, callback):
+        def run():
+            self.callbacks.discard(timer)
+            callback()
+
+        timer = self.after(delay, run)
+        self.callbacks.add(timer)
+
+    def destroy(self):
+        for timer in self.callbacks:
+            self.after_cancel(timer)
+        self.callbacks.clear()
+        super().destroy()
+        if self.wall.sidebar_panel is self:
+            self.wall.sidebar_panel = None
+            self.wall.update_sidebar()
+
+
+class CameraDialog(SidebarPanel):
     def __init__(self, wall, camera=None):
-        super().__init__(wall.root)
-        self.wall, self.camera = wall, camera
-        self.title("Edit camera" if camera else "Add camera")
-        self.transient(wall.root)
-        self.configure(bg=BG)
-        self.resizable(False, False)
+        super().__init__(wall, "Edit camera" if camera else "Add camera")
+        self.camera = camera
         self.kind = tk.StringVar(value=camera.kind if camera else TAPO)
         self.name = tk.StringVar(value=camera.name if camera else "")
         self.address = tk.StringVar(value=camera.address if camera else "")
@@ -328,12 +364,9 @@ class CameraDialog(tk.Toplevel):
         self.group = tk.StringVar(value=camera.group if camera and camera.group else AUTOMATIC_GROUP)
         self.remember = tk.BooleanVar(value=bool(camera and camera.id in wall.remembered))
 
-        box = tk.Frame(self, bg=BG, padx=22, pady=18)
+        box = tk.Frame(self, bg=BG)
         box.pack(fill="both", expand=True)
-        box.grid_columnconfigure(1, weight=1, minsize=310)
-        label(box, self.title(), size=17, bold=True).grid(
-            row=0, columnspan=2, sticky="w", pady=(0, 13)
-        )
+        box.grid_columnconfigure(1, weight=1)
         name_entry = self.entry(box, 1, "Display name", self.name)
         label(box, "Camera type").grid(row=2, column=0, sticky="w")
         kinds = ttk.Combobox(box, textvariable=self.kind, values=(TAPO, CREALITY, FLASHFORGE, ANDROID, CUSTOM),
@@ -380,11 +413,10 @@ class CameraDialog(tk.Toplevel):
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text="Save camera", style="Accent.TButton",
                    command=self.submit).pack(side="left")
-        self.bind("<Escape>", lambda event: self.destroy())
-        self.bind("<Return>", lambda event: self.submit())
         self.update_kind()
-        self.wait_visibility()
-        self.grab_set()
+        for field in box.winfo_children():
+            if isinstance(field, ttk.Entry) and not isinstance(field, ttk.Combobox):
+                field.bind("<Return>", lambda event: self.submit())
         name_entry.focus_set()
 
     @staticmethod
@@ -750,7 +782,7 @@ class Wall:
         self.pending_update = None
         self.update_busy = False
         self.startup_update_timer = None
-        self.recording_windows = {}
+        self.sidebar_panel = None
         self.column_fit = None
         self.tick_id = None
         self.demo = start_demo
@@ -813,50 +845,45 @@ class Wall:
         root.geometry(f"{width}x{height}")
         if self.window_maximized and os.name == "nt":
             root.state("zoomed")
-        root.bind("<Configure>", self.track_window_size)
         theme(root)
         root.protocol("WM_DELETE_WINDOW", self.close)
 
         sidebar = tk.Frame(root, bg=PANEL, padx=10, pady=10)
         sidebar.pack(side="left", fill="y")
-        self.sidebar_toggle = ttk.Button(sidebar, command=self.toggle_sidebar)
-        self.sidebar_toggle.pack(anchor="e")
+        sidebar_header = tk.Frame(sidebar, bg=PANEL)
+        sidebar_header.pack(fill="x", pady=(0, 8))
+        icon = ImageTk.PhotoImage(camera_wall_logo().resize((42, 42), Image.Resampling.LANCZOS), master=root)
+        logo = tk.Label(sidebar_header, image=icon, bg=PANEL, borderwidth=0)
+        logo.image = icon
+        logo.pack(side="left")
+        self.sidebar_toggle = ttk.Button(sidebar_header, command=self.toggle_sidebar)
+        self.sidebar_toggle.pack(side="right")
+        after_clicks(logo, 5, lambda: self.show_egg_tile("robot"))
         self.sidebar_body = tk.Frame(sidebar, bg=PANEL)
+        self.sidebar_body.pack(fill="both", expand=True)
         self.sidebar_view = tk.Canvas(self.sidebar_body, width=1, height=1, bg=PANEL,
                                      highlightthickness=0, yscrollincrement=28)
         sidebar_scroll = ttk.Scrollbar(self.sidebar_body, orient="vertical", command=self.sidebar_view.yview)
         self.sidebar_view.configure(yscrollcommand=sidebar_scroll.set)
         sidebar_scroll.pack(side="right", fill="y")
         self.sidebar_view.pack(side="left", fill="both", expand=True)
-        menu = tk.Frame(self.sidebar_view, bg=PANEL, padx=4)
-        self.sidebar_view.create_window(0, 0, anchor="nw", window=menu)
-        menu.bind("<Configure>", lambda event: self.sidebar_view.configure(
-            width=event.width, scrollregion=(0, 0, event.width, event.height)))
-        icon = ImageTk.PhotoImage(camera_wall_logo().resize((64, 64), Image.Resampling.LANCZOS), master=root)
-        logo = tk.Label(menu, image=icon, bg=PANEL, borderwidth=0)
-        logo.image = icon
-        logo.pack(pady=(5, 0))
-        brand = label(menu, "Camera Wall", bg=PANEL, size=17, bold=True)
-        brand.pack(pady=(0, 6))
-        after_clicks(logo, 5, lambda: self.show_egg_tile("robot"))
-        after_clicks(brand, 5, lambda: self.show_egg_tile("robot"))
+        menu = self.sidebar_menu = tk.Frame(self.sidebar_view, bg=PANEL, padx=4)
+        self.sidebar_window = self.sidebar_view.create_window(0, 0, anchor="nw", window=menu)
+        self.sidebar_view.bind("<Configure>", self.resize_sidebar_content)
+        menu.bind("<Configure>", self.resize_sidebar_content)
         self.summary = label(menu, color=MUTED, bg=PANEL)
-        self.summary.pack(pady=(0, 8))
-        ttk.Button(menu, text="Add camera", style="Accent.TButton",
-                   command=lambda: CameraDialog(self)).pack(fill="x", pady=2)
+        self.add_camera_button = ttk.Button(menu, text="Add camera", style="Accent.TButton",
+                                            command=lambda: CameraDialog(self))
+        self.add_camera_button.pack(fill="x", pady=2)
         label(menu, "Cameras", color=MUTED, bg=PANEL).pack(anchor="w", pady=(12, 4))
         camera_section = tk.Frame(menu, bg=PANEL)
         camera_section.pack(fill="x")
-        self.camera_list = ttk.Treeview(camera_section, columns=("status",), selectmode="browse", height=1)
-        self.camera_list.configure(show="tree")
+        self.camera_list = ttk.Treeview(camera_section, show="tree", style="CameraList.Treeview",
+                                        selectmode="browse", height=1)
         self.camera_list.column("#0", width=134, stretch=True)
-        status_font = tkfont.Font(root=root, font=(FONT, 10))
-        status_width = max(status_font.measure(status) for status in CAMERA_STATUS_ORDER) + 18
-        self.camera_list.column("status", width=status_width, stretch=False, anchor="e")
         self.camera_list.tag_configure("Online", foreground=GOOD)
-        self.camera_list.tag_configure("Sign in", foreground=WARN)
-        self.camera_list.tag_configure("Paused", foreground=MUTED)
-        self.camera_list.tag_configure("Offline", foreground=MUTED)
+        for status in CAMERA_STATUS_ORDER.keys() - {"Online"}:
+            self.camera_list.tag_configure(status, foreground=OFFLINE)
         camera_scroll = ttk.Scrollbar(camera_section, orient="vertical", command=self.camera_list.yview)
         self.camera_list.configure(yscrollcommand=camera_scroll.set)
         self.camera_list.pack(side="left", fill="x", expand=True)
@@ -869,19 +896,20 @@ class Wall:
         self.group_picker.pack(fill="x")
         self.group_picker.bind("<<ComboboxSelected>>", self.change_group)
         self.hide_offline = tk.BooleanVar(value=False)
-        ttk.Checkbutton(menu, text="Hide offline cameras", variable=self.hide_offline,
-                        command=self.change_hide_offline).pack(anchor="w", pady=(4, 0))
-        ttk.Button(menu, text="Manage groups", command=self.manage_groups).pack(fill="x", pady=4)
-        label(menu, "Layout", color=MUTED, bg=PANEL).pack(anchor="w", pady=(8, 4))
+        self.hide_offline_button = ttk.Checkbutton(menu, text="Hide offline cameras", variable=self.hide_offline,
+                                                   command=self.change_hide_offline)
+        self.manage_groups_button = ttk.Button(menu, text="Manage groups", command=self.manage_groups)
+        self.sidebar_layout_label = label(menu, "Layout", color=MUTED, bg=PANEL)
+        self.sidebar_layout_label.pack(anchor="w", pady=(8, 4))
         picker = ttk.Combobox(menu, textvariable=self.layout, values=self.LAYOUTS, width=17, state="readonly")
         picker.pack(fill="x", pady=(0, 7))
         picker.bind("<<ComboboxSelected>>", self.change_layout)
-        ttk.Button(menu, text="Setup", command=self.setup).pack(fill="x", pady=2)
-        self.demo_button = ttk.Button(menu, text="Demo", command=self.toggle_demo)
-        self.demo_button.pack(fill="x", pady=2)
         ttk.Button(menu, text="Updates", command=self.updates).pack(fill="x", pady=2)
+        ttk.Button(menu, text="Setup", command=self.setup).pack(fill="x", pady=2)
         ttk.Button(menu, text="Report a bug", command=self.report_bug).pack(fill="x", pady=2)
+        self.demo_button = ttk.Button(menu, text="Demo", command=self.toggle_demo)
         self.update_sidebar()
+        root.bind("<Configure>", self.track_window_size)
         board = tk.Frame(root, bg=BG, pady=10)
         board.pack(side="left", fill="both", expand=True)
         self.layout_bar = tk.Frame(board, bg=BG)
@@ -910,7 +938,7 @@ class Wall:
         self.wall.bind("<Configure>", self.arrange)
         for event_name in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             root.bind_all(event_name, self.scroll)
-        root.bind("<Escape>", self.exit_focus)
+        root.bind("<Escape>", self.back_or_exit_focus)
         root.bind("<KeyPress>", self.demo_egg_key)
         self.configure_mobile()
         self.rebuild()
@@ -1097,11 +1125,50 @@ class Wall:
         return tuple(names.values())
 
     def update_sidebar(self):
-        self.sidebar_toggle.configure(text="Menu" if self.sidebar_collapsed else "Collapse")
+        panel = self.sidebar_panel
+        self.sidebar_toggle.configure(text="Back" if panel else "Expand" if self.sidebar_collapsed else "Collapse")
+        self.sidebar_view.itemconfigure(self.sidebar_window, window=panel or self.sidebar_menu)
+        self.sidebar_view.yview_moveto(0)
         if self.sidebar_collapsed:
-            self.sidebar_body.pack_forget()
+            for widget in (self.summary, self.hide_offline_button, self.manage_groups_button, self.demo_button):
+                widget.pack_forget()
         else:
-            self.sidebar_body.pack(fill="both", expand=True)
+            self.summary.pack(before=self.add_camera_button, anchor="w", pady=(0, 6))
+            self.hide_offline_button.pack(before=self.sidebar_layout_label, anchor="w", pady=(4, 0))
+            self.manage_groups_button.pack(before=self.sidebar_layout_label, fill="x", pady=4)
+            self.demo_button.pack(fill="x", pady=2)
+        self.resize_sidebar()
+        self.resize_sidebar_content()
+        self.camera_list.configure(height=min(len(self.camera_list_rows or (None,)),
+                                              3 if self.sidebar_collapsed else 5))
+
+    def resize_sidebar(self, width=None):
+        width = width or max(self.root.winfo_width(), MIN_WINDOW_SIZE[0])
+        preferred = 525 if self.sidebar_panel else 218 if self.sidebar_collapsed else 292
+        target = min(preferred, width - 245)
+        if int(self.sidebar_view.cget("width")) != target:
+            self.sidebar_view.configure(width=target)
+
+    def resize_sidebar_content(self, event=None):
+        content = self.sidebar_panel or self.sidebar_menu
+        width = self.sidebar_view.winfo_width()
+        if float(self.sidebar_view.itemcget(self.sidebar_window, "width")) != width:
+            self.sidebar_view.itemconfigure(self.sidebar_window, width=width)
+        self.sidebar_view.configure(scrollregion=(0, 0, width, content.winfo_reqheight()))
+
+    def open_sidebar_panel(self, panel):
+        previous, self.sidebar_panel = self.sidebar_panel, panel
+        if previous is not None:
+            previous.destroy()
+        panel.bind("<Configure>", self.resize_sidebar_content, add="+")
+        self.update_sidebar()
+
+    def back_or_exit_focus(self, event=None):
+        if self.sidebar_panel is not None:
+            self.sidebar_panel.destroy()
+        else:
+            self.exit_focus()
+        return "break"
 
     def update_camera_list(self, snapshots):
         rows = []
@@ -1130,12 +1197,12 @@ class Wall:
             listing.delete(camera_id)
         for index, (camera_id, name, status) in enumerate(rows):
             if camera_id in existing:
-                listing.item(camera_id, text=name, values=(status,), tags=(status,) if status else ())
+                listing.item(camera_id, text=name, tags=(status,) if status else ())
                 listing.move(camera_id, "", index)
             else:
-                listing.insert("", index, iid=camera_id, text=name, values=(status,),
+                listing.insert("", index, iid=camera_id, text=name,
                                tags=(status,) if status else ())
-        listing.configure(height=min(len(rows), 5))
+        listing.configure(height=min(len(rows), 3 if self.sidebar_collapsed else 5))
 
     def edit_listed_camera(self, event):
         camera_id = (self.camera_list.identify_row(event.y) if event.type == tk.EventType.ButtonPress
@@ -1146,6 +1213,9 @@ class Wall:
         return "break"
 
     def toggle_sidebar(self):
+        if self.sidebar_panel is not None:
+            self.sidebar_panel.destroy()
+            return
         self.sidebar_collapsed = not self.sidebar_collapsed
         self.update_sidebar()
 
@@ -1179,14 +1249,7 @@ class Wall:
         return True
 
     def manage_groups(self):
-        dialog = tk.Toplevel(self.root)
-        dialog.withdraw()
-        dialog.title("Manage camera groups")
-        dialog.transient(self.root)
-        dialog.configure(bg=BG)
-        panel = tk.Frame(dialog, bg=BG, padx=18, pady=14)
-        panel.pack(fill="both", expand=True)
-        label(panel, "Custom groups", size=15, bold=True).pack(anchor="w")
+        dialog = panel = SidebarPanel(self, "Manage camera groups")
         row = tk.Frame(panel, bg=BG)
         row.pack(fill="x", pady=(8, 12))
         selected = tk.StringVar()
@@ -1246,12 +1309,7 @@ class Wall:
         delete_button.pack(side="left")
         ttk.Button(buttons, text="Save group", style="Accent.TButton", command=save).pack(side="right")
         picker.bind("<<ComboboxSelected>>", lambda event: load(selected.get()))
-        dialog.bind("<Escape>", lambda event: dialog.destroy())
         load(self.group.get() if self.group.get() in self.custom_groups else "")
-        show_centered(dialog, self.root)
-        if not dialog.winfo_viewable():
-            dialog.wait_visibility()
-        dialog.grab_set()
         entry.focus_set()
 
     def visible_cameras(self):
@@ -1877,50 +1935,49 @@ class Wall:
         self.tick_id = self.root.after(round(1000 / self.desktop_fps), self.tick)
 
     def show_recordings(self, camera):
-        existing = self.recording_windows.get(camera.id)
-        if existing is not None:
-            existing.deiconify()
-            existing.lift()
-            existing.focus_set()
+        if getattr(self.sidebar_panel, "recording_camera_id", None) == camera.id:
             return
-
         folder = Path(self.recording_folder)
         legacy_name = camera_slug(camera.name).casefold()
         if sum(camera_slug(item.name).casefold() == legacy_name for item in self.cameras) > 1:
             legacy_name = None
 
-        dialog = tk.Toplevel(self.root)
-        dialog.withdraw()
-        dialog.title(f"Recordings · {camera.name}")
-        self.recording_windows[camera.id] = dialog
-        dialog.transient(self.root)
-        dialog.configure(bg=BG)
-        dialog.minsize(440, 280)
-        panel = tk.Frame(dialog, bg=BG, padx=18, pady=14)
-        panel.pack(fill="both", expand=True)
-        label(panel, camera.name, size=15, bold=True).pack(anchor="w")
+        panel = SidebarPanel(self, f"Recordings · {camera.name}")
+        panel.recording_camera_id = camera.id
         status = tk.StringVar(value="Loading recordings…")
-        label(panel, textvariable=status, color=MUTED, anchor="w").pack(fill="x", pady=(3, 10))
+        label(panel, textvariable=status, color=MUTED, anchor="w").pack(fill="x", pady=(0, 8))
+        buttons = tk.Frame(panel, bg=BG)
+        buttons.pack(fill="x", pady=(0, 10))
+        preview_slot = tk.Frame(panel, bg=SCREEN, height=RECORDING_PREVIEW_SIZE[1])
+        preview_slot.pack(fill="x", pady=(0, 10))
+        preview_slot.pack_propagate(False)
+        preview = label(preview_slot, "Select a clip", color=MUTED, bg=SCREEN)
+        preview.pack(fill="both", expand=True)
+
         body = tk.Frame(panel, bg=BG)
-        body.pack(fill="both", expand=True)
-        listing = ttk.Treeview(body, columns=("recorded",), show="headings", selectmode="browse")
-        listing.heading("recorded", text="Recorded")
-        listing.column("recorded", anchor="w", width=360, minwidth=180)
+        body.pack(fill="x")
+        listing = ttk.Treeview(body, columns=("recorded", "duration", "size"),
+                               show="headings", selectmode="browse", height=6)
+        for column, title, width in (
+                ("recorded", "Recorded", 238), ("duration", "Duration", 78), ("size", "Size", 90)):
+            listing.heading(column, text=title)
+            listing.column(column, width=width, minwidth=60, stretch=column == "recorded",
+                           anchor="w" if column == "recorded" else "e")
         scroll = ttk.Scrollbar(body, orient="vertical", command=listing.yview)
         listing.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
-        listing.pack(side="left", fill="both", expand=True)
+        listing.pack(side="left", fill="x", expand=True)
 
-        paths = {}
-        scan_timer = None
-        buttons = tk.Frame(panel, bg=BG)
-        buttons.pack(fill="x", pady=(12, 0))
+        clips = {}
+        previews = {}
+        selected_path = None
+        preview_busy = False
 
         def play(event=None):
             selected = listing.selection()
             if not selected:
                 return
-            path = paths[selected[0]]
+            path, _ = clips[selected[0]]
             try:
                 if not path.is_file():
                     raise OSError("The recording is no longer in the folder.")
@@ -1931,53 +1988,115 @@ class Wall:
                     subprocess.Popen([command, str(path)], stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
             except OSError as error:
-                messagebox.showerror("Could not open recording", str(error), parent=dialog)
+                messagebox.showerror("Could not open recording", str(error), parent=panel)
 
         def refresh():
-            nonlocal scan_timer
             result = SimpleQueue()
             status.set("Loading recordings…")
             refresh_button.state(["disabled"])
 
             def scan():
                 try:
-                    result.put((recent_recordings(folder, camera.id, legacy_name), None))
+                    recent = recent_recordings(folder, camera.id, legacy_name)
                 except OSError:
                     result.put(([], "Could not read the recording folder. Check its location in Setup."))
+                    return
+                rows = []
+                for timestamp, path in recent:
+                    try:
+                        duration, size = recording_details(path)
+                    except OSError:
+                        duration = size = None
+                    rows.append((timestamp, path, duration, size))
+                result.put((rows, ""))
 
             def show():
-                nonlocal scan_timer
-                scan_timer = None
                 try:
-                    clips, error = result.get_nowait()
+                    rows, error = result.get_nowait()
                 except Empty:
-                    scan_timer = dialog.after(60, show)
+                    panel.call_later(60, show)
                     return
-                paths.clear()
-                for item in listing.get_children():
-                    listing.delete(item)
-                for timestamp, path in clips:
-                    item = listing.insert("", "end", values=(timestamp.strftime("%b %d, %Y · %I:%M:%S %p"),))
-                    paths[item] = path
-                if clips:
-                    newest = next(iter(paths))
-                    listing.selection_set(newest)
-                    listing.focus(newest)
+                clips.clear()
+                listing.delete(*listing.get_children())
+                retained = {path for _, path, _, _ in rows}
+                for path in previews.keys() - retained:
+                    del previews[path]
+                for timestamp, path, duration, size in rows:
+                    item = listing.insert("", "end", values=(
+                        timestamp.strftime("%b %d, %Y · %I:%M:%S %p"),
+                        clip_duration_text(duration), clip_size_text(size),
+                    ))
+                    clips[item] = path, duration
+                selected = next((item for item, (path, _) in clips.items() if path == selected_path),
+                                next(iter(clips), None))
+                if selected is not None:
+                    listing.selection_set(selected)
+                    listing.focus(selected)
                 if error:
                     status.set(error)
-                elif clips:
-                    suffix = "clip" if len(clips) == 1 else "clips"
-                    status.set(f"{len(clips)} recent {suffix}")
+                elif rows:
+                    status.set(f"{len(rows)} recent " + ("clip" if len(rows) == 1 else "clips"))
                 else:
                     status.set("No recordings found for this camera.")
                 choose_clip()
                 refresh_button.state(["!disabled"])
 
             threading.Thread(target=scan, daemon=True).start()
-            scan_timer = dialog.after(60, show)
+            panel.call_later(60, show)
+
+        def render_preview(data):
+            preview.image = None
+            if data:
+                try:
+                    with Image.open(BytesIO(data)) as image:
+                        image.thumbnail(RECORDING_PREVIEW_SIZE)
+                        preview.image = ImageTk.PhotoImage(image, master=preview)
+                except (OSError, ValueError):
+                    pass
+            preview.configure(image=preview.image or "",
+                              text="" if preview.image else "Preview unavailable")
+
+        def load_preview():
+            nonlocal preview_busy
+            selection = listing.selection()
+            if not selection or preview_busy:
+                return
+            path, duration = clips[selection[0]]
+            if path in previews:
+                render_preview(previews[path])
+                return
+            ffmpeg = self.get_ffmpeg()
+            result = SimpleQueue()
+            preview_busy = True
+            threading.Thread(target=lambda: result.put(recording_preview(path, ffmpeg, duration)),
+                             daemon=True).start()
+
+            def poll():
+                nonlocal preview_busy
+                try:
+                    data = result.get_nowait()
+                except Empty:
+                    panel.call_later(60, poll)
+                    return
+                preview_busy = False
+                previews[path] = data
+                if path == selected_path:
+                    render_preview(data)
+                else:
+                    load_preview()
+
+            panel.call_later(60, poll)
 
         def choose_clip(event=None):
-            play_button.state(["!disabled"] if listing.selection() else ["disabled"])
+            nonlocal selected_path
+            selection = listing.selection()
+            play_button.state(["!disabled"] if selection else ["disabled"])
+            path = clips[selection[0]][0] if selection else None
+            if path != selected_path:
+                selected_path = path
+                preview.image = None
+                preview.configure(image="", text="Loading preview…" if path else "Select a clip")
+                load_preview()
 
         refresh_button = ttk.Button(buttons, text="Refresh", command=refresh)
         refresh_button.pack(side="left")
@@ -1987,39 +2106,22 @@ class Wall:
         listing.bind("<<TreeviewSelect>>", choose_clip)
         listing.bind("<Double-Button-1>", play)
         listing.bind("<Return>", play)
-
-        def close_recordings(event):
-            if event.widget != dialog:
-                return
-            self.recording_windows.pop(camera.id, None)
-            if scan_timer is not None:
-                dialog.after_cancel(scan_timer)
-
-        dialog.bind("<Destroy>", close_recordings)
-        dialog.bind("<Escape>", lambda event: dialog.destroy())
-        show_centered(dialog, self.root, (520, 365))
         refresh()
 
     def setup(self):
-        dialog = tk.Toplevel(self.root)
-        dialog.title("Camera Wall setup")
-        dialog.transient(self.root)
-        dialog.configure(bg=BG)
-        dialog.resizable(False, False)
-        panel = tk.Frame(dialog, bg=BG, padx=20, pady=18)
-        panel.pack(fill="both", expand=True)
-        label(panel, "FFmpeg", size=17, bold=True).pack(anchor="w")
+        dialog = panel = SidebarPanel(self, "Setup")
+        label(panel, "FFmpeg", size=12, bold=True).pack(anchor="w")
         label(panel, "Camera Wall uses FFmpeg to open the video feeds.",
               color=MUTED).pack(anchor="w", pady=(5, 6))
         current = self.get_ffmpeg()
         label(panel, f"Detected: {current}" if current else "FFmpeg could not be found.",
-              color=GOOD if current else WARN, wraplength=520, justify="left").pack(anchor="w")
+              color=GOOD if current else WARN, wraplength=415, justify="left").pack(anchor="w")
         label(panel, "Leave the path blank to use automatic detection. On Windows, run the launcher to set up FFmpeg.",
-              color=MUTED, wraplength=520, justify="left").pack(anchor="w", pady=(8, 8))
+              color=MUTED, wraplength=415, justify="left").pack(anchor="w", pady=(8, 8))
         row = tk.Frame(panel, bg=BG)
         row.pack(fill="x")
         path = tk.StringVar(value=self.ffmpeg_path)
-        ttk.Entry(row, textvariable=path, width=52).pack(side="left", fill="x", expand=True)
+        ttk.Entry(row, textvariable=path, width=12).pack(side="left", fill="x", expand=True)
 
         def browse():
             found = filedialog.askopenfilename(parent=dialog, title="Select FFmpeg executable")
@@ -2120,14 +2222,14 @@ class Wall:
             ttk.Combobox(cell, textvariable=variable, values=DESKTOP_FRAME_RATES,
                          state="readonly", width=9).pack(anchor="w")
         label(panel, "The decoder uses the highest required rate. Higher mobile limits increase PC load even without viewers.",
-              color=MUTED, wraplength=495, justify="left").pack(anchor="w", pady=(4, 0))
+              color=MUTED, wraplength=415, justify="left").pack(anchor="w", pady=(4, 0))
 
         prefer_nvenc = tk.BooleanVar(value=self.prefer_nvenc)
         gpu_row = tk.Frame(panel, bg=BG)
         gpu_row.pack(fill="x", pady=(5, 0))
         ttk.Checkbutton(gpu_row, text="Prefer NVIDIA NVENC for H.264 and clips", variable=prefer_nvenc).pack(side="left")
         gpu_status = tk.StringVar(value="Software fallback is automatic.")
-        label(panel, "", textvariable=gpu_status, color=MUTED, wraplength=495, justify="left").pack(anchor="w")
+        label(panel, "", textvariable=gpu_status, color=MUTED, wraplength=415, justify="left").pack(anchor="w")
 
         def test_nvenc():
             executable = path.get().strip() or self.get_ffmpeg()
@@ -2142,18 +2244,18 @@ class Wall:
                 try:
                     supported = result.get_nowait()
                 except Empty:
-                    dialog.after(250, check)
+                    dialog.call_later(250, check)
                     return
                 gpu_test.configure(state="normal")
                 gpu_status.set("NVIDIA hardware encode succeeded." if supported else "NVENC unavailable; software encoding will be used.")
-            dialog.after(250, check)
+            dialog.call_later(250, check)
         gpu_test = ttk.Button(gpu_row, text="Test NVIDIA", command=test_nvenc)
         gpu_test.pack(side="right")
         label(panel, "Motion clips folder", size=12, bold=True).pack(anchor="w", pady=(14, 5))
         clip_row = tk.Frame(panel, bg=BG)
         clip_row.pack(fill="x")
         recordings = tk.StringVar(value=self.recording_folder)
-        ttk.Entry(clip_row, textvariable=recordings, width=52).pack(side="left", fill="x", expand=True)
+        ttk.Entry(clip_row, textvariable=recordings, width=12).pack(side="left", fill="x", expand=True)
 
         def browse_recordings():
             found = filedialog.askdirectory(parent=dialog, title="Select motion clips folder")
@@ -2177,9 +2279,9 @@ class Wall:
         label(panel, "Authorized Tailscale login").pack(anchor="w", pady=(5, 2))
         ttk.Entry(panel, textvariable=mobile_login, width=44).pack(fill="x")
         label(panel, "Keep Camera Wall open. Mobile access connects all saved cameras.",
-              color=MUTED, wraplength=495, justify="left").pack(anchor="w", pady=(5, 0))
+              color=MUTED, wraplength=415, justify="left").pack(anchor="w", pady=(5, 0))
         if self.mobile_status:
-            label(panel, self.mobile_status, color=MUTED, wraplength=495, justify="left").pack(anchor="w")
+            label(panel, self.mobile_status, color=MUTED, wraplength=415, justify="left").pack(anchor="w")
         command = f"tailscale serve --bg --https=8443 http://127.0.0.1:{MOBILE_PORT}"
         ttk.Button(panel, text="Copy Tailscale setup command",
                    command=lambda: (dialog.clipboard_clear(), dialog.clipboard_append(command))).pack(anchor="w", pady=4)
@@ -2202,20 +2304,17 @@ class Wall:
                 try:
                     success = result.get_nowait()
                 except Empty:
-                    dialog.after(500, check)
+                    dialog.call_later(500, check)
                     return
                 rtc_button.configure(state="normal", text="Install optional WebRTC support")
                 messagebox.showinfo("WebRTC support", "Installed. Restart Camera Wall, then choose WebRTC on your phone." if success else "Installation failed. JPEG, MJPEG and H.264 remain available.", parent=dialog)
             threading.Thread(target=worker, daemon=True).start()
-            dialog.after(500, check)
+            dialog.call_later(500, check)
         rtc_button = ttk.Button(panel, text="Install optional WebRTC support", command=install_rtc)
         rtc_button.pack(anchor="w", pady=4)
         ttk.Button(panel, text="Apply", style="Accent.TButton", command=apply).pack(
             anchor="e", pady=(10, 0)
         )
-        dialog.bind("<Escape>", lambda event: dialog.destroy())
-        dialog.wait_visibility()
-        dialog.grab_set()
 
     def run_update_task(self, action, complete):
         self.update_busy = True
@@ -2229,8 +2328,8 @@ class Wall:
 
         def poll():
             self.startup_update_timer = None
-            # Keep the Save camera dialog open before processing a pending update.
-            if any(isinstance(window, CameraDialog) for window in self.root.winfo_children()):
+            # Let a user finish the active sidebar panel before restarting.
+            if self.sidebar_panel is not None:
                 self.startup_update_timer = self.root.after(150, poll)
                 return
             try:
@@ -2291,14 +2390,7 @@ class Wall:
         self.run_update_task(latest_github_update, checked)
 
     def updates(self):
-        dialog = tk.Toplevel(self.root)
-        dialog.withdraw()
-        dialog.title("Camera Wall updates")
-        dialog.transient(self.root)
-        dialog.configure(bg=BG)
-        dialog.resizable(False, False)
-        panel = tk.Frame(dialog, bg=BG, padx=20, pady=18)
-        panel.pack(fill="both", expand=True)
+        dialog = panel = SidebarPanel(self, "Updates")
         version_label = label(panel, f"Camera Wall {CURRENT_VERSION}", size=15, bold=True)
         version_label.pack(anchor="w")
         pattern = None
@@ -2339,29 +2431,21 @@ class Wall:
                    command=lambda: webbrowser.open_new_tab(GITHUB_PAGE + "/releases")).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text="Check for updates", style="Accent.TButton",
                    command=check).pack(side="left")
-        dialog.bind("<Escape>", lambda event: dialog.destroy())
-        show_centered(dialog, self.root)
 
     def report_bug(self):
-        dialog = tk.Toplevel(self.root)
-        dialog.withdraw()
-        dialog.title("Report a Camera Wall bug")
-        dialog.transient(self.root)
-        dialog.configure(bg=BG)
-        panel = tk.Frame(dialog, bg=BG, padx=20, pady=18)
-        panel.pack(fill="both", expand=True)
-        label(panel, "Report a bug", size=15, bold=True).pack(anchor="w")
+        dialog = panel = SidebarPanel(self, "Report a bug")
         label(panel, "Your title, description and diagnostics below will be posted publicly on GitHub.",
-              color=MUTED, wraplength=460, justify="left").pack(anchor="w", pady=(4, 10))
+              color=MUTED, wraplength=415, justify="left").pack(anchor="w", pady=(4, 10))
         label(panel, "Title").pack(anchor="w")
-        title = ttk.Entry(panel, width=55)
+        title = ttk.Entry(panel, width=28)
         title.pack(fill="x", pady=(0, 8))
-        label(panel, "What happened? Include steps to reproduce and omit private details.").pack(anchor="w")
-        details = tk.Text(panel, height=7, width=56, wrap="word", bg=SCREEN, fg=TEXT,
+        label(panel, "What happened? Include steps to reproduce and omit private details.",
+              wraplength=415, justify="left").pack(anchor="w")
+        details = tk.Text(panel, height=7, width=30, wrap="word", bg=SCREEN, fg=TEXT,
                           insertbackground=TEXT, font=(FONT, 10))
         details.pack(fill="both", expand=True, pady=(0, 8))
         diagnostics = f"Camera Wall {CURRENT_VERSION} · {sys.platform} {os_version()} · Layout: {self.layout.get()}"
-        label(panel, diagnostics, color=MUTED, wraplength=460, justify="left").pack(anchor="w")
+        label(panel, diagnostics, color=MUTED, wraplength=415, justify="left").pack(anchor="w")
         store = CredentialStore.open()
         credential_name = "GitHub/issue-token"
         try:
@@ -2377,7 +2461,7 @@ class Wall:
         if store:
             ttk.Checkbutton(panel, text="Remember token on this PC", variable=remember).pack(anchor="w")
         status = tk.StringVar()
-        label(panel, textvariable=status, color=MUTED, wraplength=460, justify="left").pack(anchor="w", pady=6)
+        label(panel, textvariable=status, color=MUTED, wraplength=415, justify="left").pack(anchor="w", pady=6)
         buttons = tk.Frame(panel, bg=BG)
         buttons.pack(anchor="e")
         def open_draft():
@@ -2431,7 +2515,7 @@ class Wall:
                 try:
                     number, error = result.get_nowait()
                 except Empty:
-                    dialog.after(150, poll)
+                    dialog.call_later(150, poll)
                     return
                 if error:
                     status.set(error)
@@ -2442,17 +2526,18 @@ class Wall:
                     open_issue.pack(side="left")
 
             threading.Thread(target=worker, daemon=True).start()
-            dialog.after(150, poll)
+            dialog.call_later(150, poll)
 
         send = ttk.Button(buttons, text="Submit public issue", style="Accent.TButton", command=submit)
         send.pack(side="left")
         open_issue = ttk.Button(buttons, text="View issue")
         title.focus_set()
-        show_centered(dialog, self.root)
 
     def track_window_size(self, event=None):
         if event is not None and event.widget is not self.root:
             return
+        if event is not None:
+            self.resize_sidebar(event.width)
         state = self.root.state()
         if state == "zoomed":
             self.window_maximized = True
@@ -2486,6 +2571,7 @@ class Wall:
         deadline = monotonic() + 6
         for feed in self.stopping_feeds:
             feed.thread.join(max(0, deadline - monotonic()))
+        self.sidebar_panel = None
         self.root.destroy()
 
 

@@ -103,12 +103,12 @@ python3 -m venv .venv
 - Camera Wall saves video-only 720p MP4 clips. It includes up to two seconds before the trigger and keeps the clip open for ten seconds after the last detected movement. Long events are split into clips of about ten minutes. Disconnecting, switching to or from Focus for that camera, or closing Camera Wall ends its current clip.
 - Clips default to **Videos → Camera Wall**. Change the folder in **Setup → Motion clips folder**. Motion recording runs while Camera Wall is open and connected to the source. Demo feeds do not record.
 
-- Select **Recordings** on a camera tile to see its 50 most recent clips in the configured folder. Double-click a clip or choose **Play clip** to open it in your default video player. Older clips from before the recordings list are matched by camera name when that name is unique. New clips stay linked when a camera is renamed.
+- Select **Recordings** on a camera tile to see its 50 most recent clips in the sidebar, with the recording time, duration, and file size. Selecting a clip shows its motion-trigger image or a frame sampled from an older recording. Double-click a clip or choose **Play clip** to open it in your default video player. Older clips from before the recordings list are matched by camera name when that name is unique. New clips stay linked when a camera is renamed.
 - In **Setup → Keep recordings for**, enter the number of days to retain finished clips across all cameras. Camera Wall previews the number of expired clips before saving a new limit. Each time the app opens, it permanently deletes expired Camera Wall clips from the configured folder based on their recording time. Leave the field blank to keep clips indefinitely.
 
 ## Camera groups
 
-- The **Cameras** list in the sidebar shows every saved camera across groups. Online cameras appear first and offline cameras last. **Paused** means Camera Wall is leaving the feed idle while you view another group. Double-click a camera to edit it, even if its tile is hidden.
+- The **Cameras** list in the sidebar shows every saved camera across groups. Green names indicate cameras receiving video, and red names indicate cameras without a live feed. Live cameras appear first. Double-click a camera to edit it, even if its tile is hidden.
 - Use **Camera group** below the header to switch between **All**, **Security**, **Printers**, and your own groups. The selection is restored when Camera Wall reopens.
 - In **Edit**, choose a group or type a new group name. **Automatic** puts Tapo cameras in **Security**, Creality and FlashForge presets in **Printers**, and Android phones and custom URLs in **Ungrouped**. Assign a printer using a custom URL to **Printers** manually.
 - Hiding a group pauses cameras that only display live video. Cameras with motion recording enabled stay connected and can save clips in the background.
@@ -124,7 +124,7 @@ To report a problem, choose **Report a bug**, review the public report details, 
 
 For maintainers, the Windows build workflow packages the installer and the separate update ZIP. Run it manually to test packaging, or push a stable `v<version>` tag matching `version.json` to publish both assets in a GitHub Release.
 
-Use **Manage groups** in the sidebar to create, edit, or remove custom camera groups. Cameras can appear in multiple groups. Click **Collapse** to give the feeds more space, and **Menu** to reopen the sidebar.
+Use **Manage groups** in the sidebar to create, edit, or remove custom camera groups. Cameras can appear in multiple groups. **Collapse** switches to a narrower sidebar that keeps the logo and main controls. Tools open in a wider sidebar panel. Select **Back** or press **Esc** to return to the controls.
 
 ## Private mobile viewer
 
