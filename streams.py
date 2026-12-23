@@ -65,6 +65,7 @@ ONVIF_DEVICE = "http://www.onvif.org/ver10/device/wsdl"
 ONVIF_MEDIA = "http://www.onvif.org/ver10/media/wsdl"
 ONVIF_PTZ = "http://www.onvif.org/ver20/ptz/wsdl"
 ONVIF_SCHEMA = "http://www.onvif.org/ver10/schema"
+ONVIF_DEVICE_PATH = "/onvif/device_service"
 WSSE = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
 WSU = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"
 WSS_PROFILE = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-"
@@ -85,7 +86,7 @@ class OnvifPanTilt:
     @classmethod
     def discover(cls, address, username, password):
         client = cls(address, username, password)
-        capabilities = client.request("/onvif/device_service", ONVIF_DEVICE, "GetCapabilities",
+        capabilities = client.request(ONVIF_DEVICE_PATH, ONVIF_DEVICE, "GetCapabilities",
                                       {"Category": "All"})
         media = client.service_path(capabilities.findtext("./{*}Capabilities/{*}Media/{*}XAddr"))
         ptz = client.service_path(capabilities.findtext("./{*}Capabilities/{*}PTZ/{*}XAddr"))
@@ -110,15 +111,27 @@ class OnvifPanTilt:
                         client.ptz_path, client.profile_token = ptz, profile_token
                         client.operation, client.axes = operation, axes
                         client.space = space.findtext("./{*}URI")
+                        client.set_pan_direction()
                         return client
         return None
 
     def __init__(self, address, username, password):
         self.origin = f"http://{format_host(address)}:2020"
         self.username, self.password = username, password
+        self.pan_sign = 1
         credentials = HTTPPasswordMgrWithDefaultRealm()
         credentials.add_password(None, self.origin, username, password)
         self.opener = build_opener(ProxyHandler({}), NoOnvifRedirect(), HTTPDigestAuthHandler(credentials))
+
+    def set_pan_direction(self):
+        try:
+            info = self.request(ONVIF_DEVICE_PATH, ONVIF_DEVICE, "GetDeviceInformation")
+        except (OSError, ValueError):
+            return
+        model = info.findtext("./{*}Model", "")
+        # The C220 reports pan movement opposite to the view shown on the tile.
+        if re.search(r"(?<![a-z0-9])C220(?![a-z0-9])", model, re.IGNORECASE):
+            self.pan_sign = -1
 
     @staticmethod
     def service_path(endpoint):
@@ -195,6 +208,7 @@ class OnvifPanTilt:
 
     def nudge(self, direction):
         x, y = {"left": (-1, 0), "right": (1, 0), "up": (0, 1), "down": (0, -1)}[direction]
+        x *= self.pan_sign
         fields = {"ProfileToken": self.profile_token}
         relative = self.operation == "RelativeMove"
         strength = 0.08 if relative else 0.45
@@ -1310,7 +1324,7 @@ MOBILE_HTML = """<!doctype html>
 <title>Camera Wall</title><link rel="icon" href="/icon.png">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/app.css">
 <script defer src="/app.js"></script></head>
-<body data-mobile-max="30"><main><header><img src="/icon.png" alt=""><div><h1>Camera Wall <small class="mobile-version">v1.3.5</small></h1><p id="connection" role="status">Connecting…</p></div></header>
+<body data-mobile-max="30"><main><header><img src="/icon.png" alt=""><div><h1>Camera Wall <small class="mobile-version">v1.3.6</small></h1><p id="connection" role="status">Connecting…</p></div></header>
 <div class="controls"><label>Streaming profile<select id="profile"><option value="manual">Manual</option><option value="wifi">Home Wi-Fi</option><option value="cellular">Cellular</option><option value="low">Low bandwidth</option></select></label><button id="save-profile" type="button">Save profile</button><label>Camera group<select id="group"><option>All</option></select></label>
 <label class="check"><input type="checkbox" id="hide"> Hide offline</label>
 <label>Resolution<select id="quality"><option value="low">320 × 180</option><option value="balanced" selected>640 × 360</option><option value="high">960 × 540</option><option value="full">1280 × 720</option></select></label>
@@ -1358,7 +1372,7 @@ main.focus-view .preview img,main.focus-view .preview video{max-width:100%;max-h
 
 MOBILE_MANIFEST = """{"name":"Camera Wall","short_name":"Camera Wall","id":"/","start_url":"/","scope":"/","display":"standalone","background_color":"#101419","theme_color":"#101419","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png","purpose":"any"}]}"""
 
-MOBILE_SW = """const CACHE='camera-wall-ui-1.3.5';
+MOBILE_SW = """const CACHE='camera-wall-ui-1.3.6';
 self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
  for(const k of await caches.keys())if(k.startsWith('camera-wall-ui-'))await caches.delete(k);

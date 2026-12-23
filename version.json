@@ -1,7 +1,7 @@
 {
-  "version": "1.3.5",
+  "version": "1.3.6",
   "bootstrap": 1,
   "changes": [
-    "Focused Tapo camera tiles show directional controls when Camera Wall detects ONVIF pan and tilt support."
+    "Corrects the Left and Right pan buttons for the Tapo C220."
   ]
 }
