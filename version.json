@@ -1,8 +1,7 @@
 {
-  "version": "1.3.7",
+  "version": "1.3.8",
   "bootstrap": 1,
   "changes": [
-    "Camera tools open in a wider sidebar, and the compact sidebar keeps the main controls and camera list visible.",
-    "Recordings show clip duration, file size, and a preview of the selected clip. New motion clips save the trigger image."
+    "Sidebar panels open and close with a short animation. Camera tiles resize once the transition finishes."
   ]
 }

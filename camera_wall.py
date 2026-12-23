@@ -64,6 +64,7 @@ MAX_RETENTION_DAYS = 36500
 CAMERA_STATUS_ORDER = {"Online": 0, "Connecting": 1, "Sign in": 2, "Paused": 3, "Offline": 4}
 DEFAULT_WINDOW_SIZE = (1180, 775)
 MIN_WINDOW_SIZE = (730, 475)
+SIDEBAR_TRANSITION_SECONDS = 0.22
 WINDOWS_APP_ID = "CameraWall.Desktop"
 FIT_GRID, MAIN_GRID, CYCLE_GRID = "2 × 2", "Main + 3", "Cycle"
 RESIZABLE_LAYOUTS = (FIT_GRID, MAIN_GRID)
@@ -783,6 +784,8 @@ class Wall:
         self.update_busy = False
         self.startup_update_timer = None
         self.sidebar_panel = None
+        self.sidebar_animation = None
+        self.sidebar_target_width = 0
         self.column_fit = None
         self.tick_id = None
         self.demo = start_demo
@@ -908,7 +911,7 @@ class Wall:
         ttk.Button(menu, text="Setup", command=self.setup).pack(fill="x", pady=2)
         ttk.Button(menu, text="Report a bug", command=self.report_bug).pack(fill="x", pady=2)
         self.demo_button = ttk.Button(menu, text="Demo", command=self.toggle_demo)
-        self.update_sidebar()
+        self.update_sidebar(animate=False)
         root.bind("<Configure>", self.track_window_size)
         board = tk.Frame(root, bg=BG, pady=10)
         board.pack(side="left", fill="both", expand=True)
@@ -1124,7 +1127,7 @@ class Wall:
             names.update((name.casefold(), name) for name in self.custom_groups)
         return tuple(names.values())
 
-    def update_sidebar(self):
+    def update_sidebar(self, *, animate=True):
         panel = self.sidebar_panel
         self.sidebar_toggle.configure(text="Back" if panel else "Expand" if self.sidebar_collapsed else "Collapse")
         self.sidebar_view.itemconfigure(self.sidebar_window, window=panel or self.sidebar_menu)
@@ -1137,21 +1140,57 @@ class Wall:
             self.hide_offline_button.pack(before=self.sidebar_layout_label, anchor="w", pady=(4, 0))
             self.manage_groups_button.pack(before=self.sidebar_layout_label, fill="x", pady=4)
             self.demo_button.pack(fill="x", pady=2)
-        self.resize_sidebar()
+        self.resize_sidebar(animate=animate)
         self.resize_sidebar_content()
         self.camera_list.configure(height=min(len(self.camera_list_rows or (None,)),
                                               3 if self.sidebar_collapsed else 5))
 
-    def resize_sidebar(self, width=None):
+    def resize_sidebar(self, width=None, *, animate=False):
         width = width or max(self.root.winfo_width(), MIN_WINDOW_SIZE[0])
         preferred = 525 if self.sidebar_panel else 218 if self.sidebar_collapsed else 292
         target = min(preferred, width - 245)
-        if int(self.sidebar_view.cget("width")) != target:
+        if target == self.sidebar_target_width:
+            return
+        self.sidebar_target_width = target
+        was_animating = self.sidebar_animation is not None
+        self.cancel_sidebar_animation()
+        start_width = int(self.sidebar_view.cget("width"))
+        self.resize_sidebar_content()
+        if (animate or was_animating) and start_width != target:
+            if self.column_fit is not None:
+                self.root.after_cancel(self.column_fit)
+                self.column_fit = None
+            self.sidebar_animation = self.root.after(
+                0, self.animate_sidebar, start_width, monotonic()
+            )
+        else:
             self.sidebar_view.configure(width=target)
+            if was_animating:
+                self.sidebar_animation = self.root.after_idle(self.finish_sidebar_animation)
+
+    def animate_sidebar(self, start_width, started_at):
+        progress = min(1.0, (monotonic() - started_at) / SIDEBAR_TRANSITION_SECONDS)
+        eased = 1 - (1 - progress) ** 3
+        width = round(start_width + (self.sidebar_target_width - start_width) * eased)
+        self.sidebar_view.configure(width=width)
+        if progress < 1:
+            self.sidebar_animation = self.root.after(16, self.animate_sidebar, start_width, started_at)
+        else:
+            self.sidebar_animation = self.root.after_idle(self.finish_sidebar_animation)
+
+    def finish_sidebar_animation(self):
+        self.sidebar_animation = None
+        self.arrange()
+
+    def cancel_sidebar_animation(self):
+        if self.sidebar_animation is not None:
+            self.root.after_cancel(self.sidebar_animation)
+            self.sidebar_animation = None
 
     def resize_sidebar_content(self, event=None):
         content = self.sidebar_panel or self.sidebar_menu
-        width = self.sidebar_view.winfo_width()
+        # Keep the panel controls at their final size while the viewport reveals them.
+        width = self.sidebar_target_width
         if float(self.sidebar_view.itemcget(self.sidebar_window, "width")) != width:
             self.sidebar_view.itemconfigure(self.sidebar_window, width=width)
         self.sidebar_view.configure(scrollregion=(0, 0, width, content.winfo_reqheight()))
@@ -1486,6 +1525,9 @@ class Wall:
         self.arrange()
 
     def arrange(self, event=None):
+        # A sidebar transition clips the board temporarily. Reflow the tiles once it settles.
+        if self.sidebar_animation is not None:
+            return
         if self.column_fit is not None:
             self.root.after_cancel(self.column_fit)
             self.column_fit = None
@@ -2548,6 +2590,7 @@ class Wall:
                 self.window_maximized = False
 
     def close(self):
+        self.cancel_sidebar_animation()
         if self.startup_update_timer is not None:
             self.root.after_cancel(self.startup_update_timer)
             self.startup_update_timer = None
