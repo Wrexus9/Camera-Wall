@@ -33,7 +33,7 @@ from updates import (
 )
 from motion import SENSITIVITY, camera_slug, delete_expired_recordings, expired_recordings, recent_recordings, nvenc_available
 from streams import (
-    ANDROID, CREALITY, CREALITY_WEBRTC, CUSTOM, DEMO, FLASHFORGE, FOCUS_SIZE, GRID_SIZE, PROFILES, TAPO, Camera, Feed, MobileViewer, MOBILE_PORT, DESKTOP_FRAME_RATES, ensure_tailscale_serve,
+    ANDROID, CREALITY, CREALITY_WEBRTC, CUSTOM, DEMO, FLASHFORGE, FOCUS_SIZE, GRID_SIZE, PROFILES, TAPO, Camera, Feed, MobileViewer, MOBILE_PORT, DESKTOP_FRAME_RATES, OnvifPanTilt, ensure_tailscale_serve,
 )
 
 BG = "#101419"
@@ -511,6 +511,7 @@ class Tile:
         for event in ("<Return>", "<space>"):
             self.screen.bind(event, lambda event: wall.toggle_focus(camera.id))
         self.controls = tk.Frame(self.screen, bg=PANEL, padx=2, pady=2)
+        self.pan_tilt_panel = None
         self.type_name = {TAPO: "Tapo", CREALITY: "Creality", FLASHFORGE: "FlashForge",
                           ANDROID: "Android"}.get(camera.kind, camera.kind)
         self.bottom_label = label(self.screen, self.type_name, bg=PANEL, color=MUTED,
@@ -589,6 +590,27 @@ class Tile:
                             pady=(2 if row else 0, 0), sticky="ew")
             self.compact_controls = compact
 
+    def show_pan_tilt(self, *, busy=False, error=""):
+        if self.pan_tilt_panel is None:
+            self.pan_tilt_panel = panel = tk.Frame(self.screen, bg=PANEL, padx=3, pady=3)
+            self.pan_tilt_buttons = []
+            for column, direction in enumerate(("left", "up", "down", "right")):
+                button = ttk.Button(panel, text=direction.capitalize(), style="Tile.TButton",
+                                    command=lambda step=direction: self.wall.move_camera(self, step))
+                button.grid(row=0, column=column, padx=2, sticky="ew")
+                self.pan_tilt_buttons.append(button)
+            self.pan_tilt_error = label(panel, bg=PANEL, color=WARN, size=9)
+            self.pan_tilt_error.grid(row=1, columnspan=4, pady=(2, 0))
+            panel.bind("<Configure>", self.position_overlays, add="+")
+        for button in self.pan_tilt_buttons:
+            button.configure(state="disabled" if busy else "normal")
+        self.pan_tilt_error.configure(text=error)
+        if error:
+            self.pan_tilt_error.grid()
+        else:
+            self.pan_tilt_error.grid_remove()
+        self.position_overlays()
+
     def position_overlays(self, event=None):
         width, height = self.screen.winfo_width(), self.screen.winfo_height()
         if min(width, height) <= 1:
@@ -597,9 +619,14 @@ class Tile:
         info_width = self.info.winfo_reqwidth()
         controls_width = self.controls.winfo_reqwidth() if self.control_buttons else 0
         controls_height = self.controls.winfo_reqheight() if self.control_buttons else 0
+        show_pan_tilt = (self.pan_tilt_panel is not None and self.wall.pan_tilt_tile is self
+                         and self.wall.pan_tilt is not None and self.wall.focused == self.camera.id)
+        pan_tilt_width = self.pan_tilt_panel.winfo_reqwidth() if show_pan_tilt else 0
+        pan_tilt_height = self.pan_tilt_panel.winfo_reqheight() + 5 if show_pan_tilt else 0
         left, top, view_width, view_height = overlay_bounds(
             width, height, self.overlay_frame_size,
-            max(info_width + 85, controls_width + 12), controls_height + 45)
+            max(info_width + 85, controls_width + 12, pan_tilt_width + 12),
+            controls_height + pan_tilt_height + 45)
         inset = 5
         right = left + view_width - inset
         bottom = top + view_height - inset
@@ -621,6 +648,10 @@ class Tile:
             self.controls.place(x=right, y=bottom, anchor="se")
         else:
             self.controls.place_forget()
+        if show_pan_tilt:
+            self.pan_tilt_panel.place(x=left + view_width // 2, y=bottom - controls_height - 5, anchor="s")
+        elif self.pan_tilt_panel is not None:
+            self.pan_tilt_panel.place_forget()
         if view_width >= controls_width + self.bottom_label.winfo_reqwidth() + 3 * inset:
             self.bottom_label.place(x=left + inset, y=bottom, anchor="sw")
         else:
@@ -713,6 +744,9 @@ class Wall:
         except (OSError, ValueError, AttributeError):
             pass
         self.focused = None
+        self.pan_tilt_tile = self.pan_tilt = None
+        self.pan_tilt_busy = self.pan_tilt_checked = False
+        self.pan_tilt_results = SimpleQueue()
         self.pending_update = None
         self.update_busy = False
         self.startup_update_timer = None
@@ -1653,6 +1687,57 @@ class Wall:
         if self.focused:
             self.toggle_focus(self.focused)
 
+    def run_pan_tilt_task(self, tile, action, *, probe):
+        self.pan_tilt_busy = True
+
+        def worker():
+            try:
+                result = action()
+            except (OSError, ValueError):
+                self.pan_tilt_results.put((tile, probe, None, "Pan/tilt did not respond. Try again."))
+            else:
+                self.pan_tilt_results.put((tile, probe, result, ""))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def refresh_pan_tilt(self):
+        tile = self.tiles.get(self.focused)
+        if tile is not self.pan_tilt_tile:
+            previous = self.pan_tilt_tile
+            self.pan_tilt_tile, self.pan_tilt = tile, None
+            self.pan_tilt_checked = False
+            if previous is not None and previous.frame.winfo_exists():
+                previous.position_overlays()
+        try:
+            updated, probe, result, error = self.pan_tilt_results.get_nowait()
+        except Empty:
+            pass
+        else:
+            self.pan_tilt_busy = False
+            if updated is tile and probe:
+                self.pan_tilt_checked = True
+                self.pan_tilt = result
+                if result is not None:
+                    tile.show_pan_tilt()
+            elif updated is tile and self.pan_tilt is not None:
+                tile.show_pan_tilt(error=error)
+        if self.pan_tilt_busy or self.pan_tilt_checked or tile is None:
+            return
+        camera = tile.camera
+        password = self.passwords.get(camera.id)
+        if camera.kind == TAPO and camera.username and password:
+            self.pan_tilt_checked = True
+            self.run_pan_tilt_task(tile, lambda: OnvifPanTilt.discover(camera.address, camera.username, password),
+                                   probe=True)
+
+    def move_camera(self, tile, direction):
+        controller = self.pan_tilt
+        if (controller is None or self.pan_tilt_busy or tile is not self.pan_tilt_tile
+                or tile.camera.id != self.focused):
+            return
+        tile.show_pan_tilt(busy=True)
+        self.run_pan_tilt_task(tile, lambda: controller.nudge(direction), probe=False)
+
     def toggle_demo(self):
         self.demo = not self.demo
         self.egg_keys = ""
@@ -1772,6 +1857,7 @@ class Wall:
                            recorder=feed.recorder if feed else None,
                            video_bitrate=feed.video_bitrate() if feed else None)
         self.update_camera_list(snapshots)
+        self.refresh_pan_tilt()
         if receiving != self.receiving_video:
             self.receiving_video = receiving
             if not self.focused:

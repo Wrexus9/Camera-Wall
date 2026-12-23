@@ -39,6 +39,8 @@ Use this preset with RTSP-capable models. The battery-powered Tapo C402 does not
 
 Camera Wall saves camera names, addresses, profiles, and usernames locally. On Windows, select **Remember password** when adding or editing a camera to start its feed automatically on future launches. Camera Wall stores the password in Windows Credential Manager under your Windows account on this PC. Clear **Remember password** and save, or remove the camera, to delete its saved password. Cameras without a saved password prompt you to **Sign in** when the app reopens.
 
+For a Tapo pan/tilt camera such as the C220, click its feed to enter Focus. **Left**, **Up**, **Down**, and **Right** appear if the camera advertises supported ONVIF movement. Each press nudges the camera using the same local Camera Account over port 2020. The live feed continues over RTSP.
+
 Enter credentials in the username and password fields. A token in a custom URL would be saved with the address in the settings file.
 
 ## Add an Android phone camera

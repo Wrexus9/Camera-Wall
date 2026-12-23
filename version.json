@@ -1,9 +1,7 @@
 {
-  "version": "1.3.4",
+  "version": "1.3.5",
   "bootstrap": 1,
   "changes": [
-    "The sidebar lists every saved camera with online cameras first and offline cameras last, even when a grid filter hides their tiles.",
-    "Desktop layouts put live feeds first so offline cameras no longer take first-page slots in fitted layouts.",
-    "App updates wait for the camera editor to close, and a settings read error keeps Camera Wall from reporting a camera as saved."
+    "Focused Tapo camera tiles show directional controls when Camera Wall detects ONVIF pan and tilt support."
   ]
 }
