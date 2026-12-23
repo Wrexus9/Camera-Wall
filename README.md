@@ -78,6 +78,7 @@ The preset opens `http://PRINTER-IP:8080/?action=stream`. If the feed is blank o
 ## Use the dashboard
 
 - Leave the layout on **Auto**, or choose one to four columns.
+- Desktop layouts put cameras receiving video ahead of cameras without a feed. In a fitted layout such as **2 × 2**, the first page fills with live feeds before showing offline tiles. **Hide offline cameras** removes those tiles from the grid.
 - Click a feed once to enlarge it. Click the enlarged feed or press **Esc** to return to the grid.
 - Camera Wall remembers the main window's size when you close it. On Windows, it also remembers whether the window was maximized.
 - A live tile shows its estimated incoming video bitrate in kb/s or Mb/s. The reading measures compressed video payload and excludes audio and network overhead.
@@ -105,6 +106,7 @@ python3 -m venv .venv
 
 ## Camera groups
 
+- The **Cameras** list in the sidebar shows every saved camera across groups. Online cameras appear first and offline cameras last. **Paused** means Camera Wall is leaving the feed idle while you view another group. Double-click a camera to edit it, even if its tile is hidden.
 - Use **Camera group** below the header to switch between **All**, **Security**, **Printers**, and your own groups. The selection is restored when Camera Wall reopens.
 - In **Edit**, choose a group or type a new group name. **Automatic** puts Tapo cameras in **Security**, Creality and FlashForge presets in **Printers**, and Android phones and custom URLs in **Ungrouped**. Assign a printer using a custom URL to **Printers** manually.
 - Hiding a group pauses cameras that only display live video. Cameras with motion recording enabled stay connected and can save clips in the background.

@@ -58,6 +58,7 @@ DEFAULT_RECORDING_FOLDER = Path.home() / "Videos" / "Camera Wall"
 ALL_GROUP = "All"
 AUTOMATIC_GROUP = "Automatic"
 MAX_RETENTION_DAYS = 36500
+CAMERA_STATUS_ORDER = {"Online": 0, "Connecting": 1, "Sign in": 2, "Paused": 3, "Offline": 4}
 DEFAULT_WINDOW_SIZE = (1180, 775)
 MIN_WINDOW_SIZE = (730, 475)
 WINDOWS_APP_ID = "CameraWall.Desktop"
@@ -786,7 +787,17 @@ class Wall:
         sidebar.pack(side="left", fill="y")
         self.sidebar_toggle = ttk.Button(sidebar, command=self.toggle_sidebar)
         self.sidebar_toggle.pack(anchor="e")
-        menu = self.sidebar_menu = tk.Frame(sidebar, bg=PANEL, padx=4)
+        self.sidebar_body = tk.Frame(sidebar, bg=PANEL)
+        self.sidebar_view = tk.Canvas(self.sidebar_body, width=1, height=1, bg=PANEL,
+                                     highlightthickness=0, yscrollincrement=28)
+        sidebar_scroll = ttk.Scrollbar(self.sidebar_body, orient="vertical", command=self.sidebar_view.yview)
+        self.sidebar_view.configure(yscrollcommand=sidebar_scroll.set)
+        sidebar_scroll.pack(side="right", fill="y")
+        self.sidebar_view.pack(side="left", fill="both", expand=True)
+        menu = tk.Frame(self.sidebar_view, bg=PANEL, padx=4)
+        self.sidebar_view.create_window(0, 0, anchor="nw", window=menu)
+        menu.bind("<Configure>", lambda event: self.sidebar_view.configure(
+            width=event.width, scrollregion=(0, 0, event.width, event.height)))
         icon = ImageTk.PhotoImage(camera_wall_logo().resize((64, 64), Image.Resampling.LANCZOS), master=root)
         logo = tk.Label(menu, image=icon, bg=PANEL, borderwidth=0)
         logo.image = icon
@@ -799,6 +810,26 @@ class Wall:
         self.summary.pack(pady=(0, 8))
         ttk.Button(menu, text="Add camera", style="Accent.TButton",
                    command=lambda: CameraDialog(self)).pack(fill="x", pady=2)
+        label(menu, "Cameras", color=MUTED, bg=PANEL).pack(anchor="w", pady=(12, 4))
+        camera_section = tk.Frame(menu, bg=PANEL)
+        camera_section.pack(fill="x")
+        self.camera_list = ttk.Treeview(camera_section, columns=("status",), selectmode="browse", height=1)
+        self.camera_list.configure(show="tree")
+        self.camera_list.column("#0", width=134, stretch=True)
+        status_font = tkfont.Font(root=root, font=(FONT, 10))
+        status_width = max(status_font.measure(status) for status in CAMERA_STATUS_ORDER) + 18
+        self.camera_list.column("status", width=status_width, stretch=False, anchor="e")
+        self.camera_list.tag_configure("Online", foreground=GOOD)
+        self.camera_list.tag_configure("Sign in", foreground=WARN)
+        self.camera_list.tag_configure("Paused", foreground=MUTED)
+        self.camera_list.tag_configure("Offline", foreground=MUTED)
+        camera_scroll = ttk.Scrollbar(camera_section, orient="vertical", command=self.camera_list.yview)
+        self.camera_list.configure(yscrollcommand=camera_scroll.set)
+        self.camera_list.pack(side="left", fill="x", expand=True)
+        camera_scroll.pack(side="right", fill="y")
+        self.camera_list.bind("<Double-1>", self.edit_listed_camera)
+        self.camera_list.bind("<Return>", self.edit_listed_camera)
+        self.camera_list_rows = None
         label(menu, "Camera group", color=MUTED, bg=PANEL).pack(anchor="w", pady=(12, 4))
         self.group_picker = ttk.Combobox(menu, textvariable=self.group, width=17, state="readonly")
         self.group_picker.pack(fill="x")
@@ -919,6 +950,12 @@ class Wall:
         self.root.after(250, report)
 
     def save_camera_changes(self, cameras, camera_id, credential):
+        if self.read_error:
+            messagebox.showerror("Could not save camera",
+                                 "Camera Wall could not load its saved settings. "
+                                 "Fix the settings file and reopen Camera Wall before saving cameras.",
+                                 parent=self.root)
+            return False
         store = self.credential_store
         previous = None
         if store:
@@ -1028,9 +1065,51 @@ class Wall:
     def update_sidebar(self):
         self.sidebar_toggle.configure(text="Menu" if self.sidebar_collapsed else "Collapse")
         if self.sidebar_collapsed:
-            self.sidebar_menu.pack_forget()
+            self.sidebar_body.pack_forget()
         else:
-            self.sidebar_menu.pack(fill="x")
+            self.sidebar_body.pack(fill="both", expand=True)
+
+    def update_camera_list(self, snapshots):
+        rows = []
+        for camera in self.cameras:
+            snapshot = snapshots.get(camera.id)
+            if snapshot is not None:
+                status, _, _, frame = snapshot
+                status = "Online" if status == "Live" and frame is not None else (
+                    "Connecting" if status == "Connecting" else "Offline")
+            elif camera.username and not self.passwords.get(camera.id):
+                status = "Sign in"
+            elif camera.id not in self.tiles and not (camera.motion_recording or self.mobile_viewer):
+                status = "Paused"
+            else:
+                status = "Offline"
+            rows.append((camera.id, camera.name, status))
+        rows.sort(key=lambda row: (CAMERA_STATUS_ORDER[row[2]], row[1].casefold(), row[0]))
+        if not rows:
+            rows.append(("no-saved-cameras", "No saved cameras", ""))
+        if self.camera_list_rows == rows:
+            return
+        self.camera_list_rows = rows
+        listing = self.camera_list
+        existing = set(listing.get_children())
+        for camera_id in existing - {row[0] for row in rows}:
+            listing.delete(camera_id)
+        for index, (camera_id, name, status) in enumerate(rows):
+            if camera_id in existing:
+                listing.item(camera_id, text=name, values=(status,), tags=(status,) if status else ())
+                listing.move(camera_id, "", index)
+            else:
+                listing.insert("", index, iid=camera_id, text=name, values=(status,),
+                               tags=(status,) if status else ())
+        listing.configure(height=min(len(rows), 5))
+
+    def edit_listed_camera(self, event):
+        camera_id = (self.camera_list.identify_row(event.y) if event.type == tk.EventType.ButtonPress
+                     else self.camera_list.focus())
+        camera = next((camera for camera in self.cameras if camera.id == camera_id), None)
+        if camera is not None:
+            CameraDialog(self, camera)
+        return "break"
 
     def toggle_sidebar(self):
         self.sidebar_collapsed = not self.sidebar_collapsed
@@ -1295,8 +1374,10 @@ class Wall:
         for child in self.content.winfo_children():
             child.destroy()
         self.tiles = {camera.id: Tile(self, self.content, camera) for camera in cameras}
-        self.receiving_video = {camera_id for camera_id in self.tiles
-                                if camera_id in self.feeds and self.feeds[camera_id].snapshot()[3] is not None}
+        snapshots = {camera_id: feed.snapshot() for camera_id, feed in self.feeds.items()}
+        self.receiving_video = {camera_id for camera_id, snapshot in snapshots.items()
+                                if camera_id in self.tiles and snapshot[3] is not None}
+        self.update_camera_list(snapshots)
         self.no_live_notice = label(self.content, "No cameras are receiving video.", color=MUTED)
         if not cameras:
             empty = tk.Frame(self.content, bg=PANEL, padx=22, pady=26,
@@ -1339,6 +1420,8 @@ class Wall:
             tiles = [focused_tile]
         elif self.hide_offline.get():
             tiles = [tile for tile in tiles if tile.camera.id in self.receiving_video]
+        else:
+            tiles.sort(key=lambda tile: tile.camera.id not in self.receiving_video)
         if not tiles:
             self.wall.itemconfigure(self.canvas_window, height=0)
             self.clear_fit_dividers()
@@ -1412,7 +1495,9 @@ class Wall:
                 self.cycle_deadline = monotonic() + self.cycle_seconds
         main = None
         if layout == MAIN_GRID:
-            main = next((tile for tile in tiles if tile.camera.id == self.main_camera_id), tiles[0])
+            has_live = tiles[0].camera.id in self.receiving_video
+            main = next((tile for tile in tiles if tile.camera.id == self.main_camera_id
+                         and (not has_live or tile.camera.id in self.receiving_video)), tiles[0])
             tiles = [tile for tile in tiles if tile is not main]
         per_page = 3 if main else 4
         pages = max(1, (len(tiles) + per_page - 1) // per_page)
@@ -1505,15 +1590,22 @@ class Wall:
             self.wall.yview_moveto(0)
 
     def scroll(self, event):
-        if event.widget != self.wall and not str(event.widget).startswith(f"{self.wall}."):
+        widget = str(event.widget)
+        if event.widget == self.camera_list:
+            return
+        if event.widget == self.sidebar_view or widget.startswith(f"{self.sidebar_view}."):
+            view = self.sidebar_view
+        elif event.widget == self.wall or widget.startswith(f"{self.wall}."):
+            view = self.wall
+        else:
             return
         if event.num not in (4, 5) and not event.delta:
             return
-        first, last = self.wall.yview()
+        first, last = view.yview()
         direction = -1 if event.num == 4 or (event.num != 5 and event.delta > 0) else 1
         if (direction < 0 and first <= 0.0) or (direction > 0 and last >= 1.0):
             return "break"
-        self.wall.yview_scroll(direction, "units")
+        view.yview_scroll(direction, "units")
         return "break"
 
     def show_all(self):
@@ -1661,10 +1753,11 @@ class Wall:
         live = 0
         receiving = set()
         executable = self.get_ffmpeg()
+        snapshots = {camera_id: feed.snapshot() for camera_id, feed in self.feeds.items()}
         for camera_id, tile in self.tiles.items():
             feed = self.feeds.get(camera_id)
             if feed:
-                snapshot = feed.snapshot()
+                snapshot = snapshots[camera_id]
                 live += snapshot[0] == "Live"
                 if snapshot[3] is not None:
                     receiving.add(camera_id)
@@ -1678,9 +1771,10 @@ class Wall:
                 tile.paint(*snapshot, frame_size=feed.frame_size if feed else GRID_SIZE,
                            recorder=feed.recorder if feed else None,
                            video_bitrate=feed.video_bitrate() if feed else None)
+        self.update_camera_list(snapshots)
         if receiving != self.receiving_video:
             self.receiving_video = receiving
-            if not self.focused and self.hide_offline.get():
+            if not self.focused:
                 self.arrange()
         if (self.layout.get() == CYCLE_GRID and not self.focused
                 and self.cycle_deadline is not None and monotonic() >= self.cycle_deadline):
@@ -2049,6 +2143,10 @@ class Wall:
 
         def poll():
             self.startup_update_timer = None
+            # Keep the Save camera dialog open before processing a pending update.
+            if any(isinstance(window, CameraDialog) for window in self.root.winfo_children()):
+                self.startup_update_timer = self.root.after(150, poll)
+                return
             try:
                 value, error = result.get_nowait()
             except Empty:
