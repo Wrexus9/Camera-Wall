@@ -22,7 +22,7 @@ TAIL_SECONDS = 10
 MAX_CLIP_SECONDS = 600
 ANALYSIS_SIZE = (160, 90)
 RECORDING_SIZE = (1280, 720)
-RECORDING_PREVIEW_SIZE = (320, 180)
+RECORDING_PREVIEW_SIZE = (480, 270)
 SENSITIVITY = {"Low": 0.075, "Normal": 0.025, "High": 0.01}
 CHANGE_TABLE = [255 if value >= 24 else 0 for value in range(256)]
 CLIP_DATE = "%Y-%m-%d_%H-%M-%S"
@@ -205,11 +205,12 @@ def recording_preview(path, ffmpeg, duration):
         return None
     # Older clips have no trigger image. Seek past the pre-roll when possible.
     position = min(PRE_SECONDS, max(0, duration - 0.2)) if duration else 0
+    width, height = RECORDING_PREVIEW_SIZE
     try:
         result = subprocess.run([
             ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", str(position),
             "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", str(path), "-frames:v", "1",
-            "-vf", "scale=320:180:force_original_aspect_ratio=decrease", "-an", "-c:v", "mjpeg",
+            "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease", "-an", "-c:v", "mjpeg",
             "-f", "image2pipe", "pipe:1",
         ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

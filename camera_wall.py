@@ -22,7 +22,7 @@ from queue import Empty, SimpleQueue
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 from time import monotonic
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 from boot_camera_wall import ROOT
 from credentials import CredentialStore
@@ -2090,6 +2090,7 @@ class Wall:
 
         clips = {}
         previews = {}
+        preview_bounds = RECORDING_PREVIEW_SIZE
         selected_path = None
         preview_busy = False
 
@@ -2165,16 +2166,27 @@ class Wall:
             panel.call_later(60, show)
 
         def render_preview(data):
-            preview.image = None
+            photo = None
             if data:
                 try:
                     with Image.open(BytesIO(data)) as image:
-                        image.thumbnail(RECORDING_PREVIEW_SIZE)
-                        preview.image = ImageTk.PhotoImage(image, master=preview)
+                        fitted = ImageOps.contain(image, preview_bounds, Image.Resampling.LANCZOS)
+                        photo = ImageTk.PhotoImage(fitted, master=preview)
                 except (OSError, ValueError):
                     pass
-            preview.configure(image=preview.image or "",
-                              text="" if preview.image else "Preview unavailable")
+            preview.configure(image=photo or "", text="" if photo else "Preview unavailable")
+            preview.image = photo
+
+        def resize_preview(event):
+            nonlocal preview_bounds
+            max_width, max_height = RECORDING_PREVIEW_SIZE
+            width = min(event.width, max_width)
+            if width < 2 or width == preview_bounds[0]:
+                return
+            preview_bounds = (width, max(1, round(width * max_height / max_width)))
+            preview_slot.configure(height=preview_bounds[1])
+            if data := previews.get(selected_path):
+                render_preview(data)
 
         def load_preview():
             nonlocal preview_busy
@@ -2223,6 +2235,7 @@ class Wall:
         play_button = ttk.Button(buttons, text="Play clip", style="Accent.TButton", command=play)
         play_button.pack(side="right")
         choose_clip()
+        preview_slot.bind("<Configure>", resize_preview)
         listing.bind("<<TreeviewSelect>>", choose_clip)
         listing.bind("<Double-Button-1>", play)
         listing.bind("<Return>", play)
