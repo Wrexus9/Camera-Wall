@@ -323,7 +323,7 @@ def theme(root):
 
 class SidebarPanel(tk.Frame):
     def __init__(self, wall, title):
-        super().__init__(wall.sidebar_view, bg=BG, padx=14, pady=12)
+        super().__init__(wall.sidebar_overlay_view, bg=BG, padx=14, pady=12)
         self.wall = wall
         self.callbacks = set()
         label(self, title, size=15, bold=True, wraplength=415, justify="left").pack(anchor="w", pady=(0, 10))
@@ -344,7 +344,8 @@ class SidebarPanel(tk.Frame):
         super().destroy()
         if self.wall.sidebar_panel is self:
             self.wall.sidebar_panel = None
-            self.wall.update_sidebar()
+            self.wall.sidebar_overlay.place_forget()
+            self.wall.sidebar_toggle.focus_set()
 
 
 class CameraDialog(SidebarPanel):
@@ -753,10 +754,12 @@ class Wall:
         self.root = root
         self.passwords, self.feeds, self.tiles = {}, {}, {}
         self.desktop_fps, self.recording_fps, self.mobile_fps = 10, 10, 30
+        self.buffer_desktop = False
         self.prefer_nvenc = False
         try:
             performance = json.loads(PERFORMANCE_PATH.read_text(encoding="utf-8"))
             self.prefer_nvenc = performance.get("prefer_nvenc") is True
+            self.buffer_desktop = performance.get("buffer_desktop") is True
             for name in ("desktop_fps", "recording_fps", "mobile_fps"):
                 value = performance.get(name)
                 if type(value) is int and value in DESKTOP_FRAME_RATES:
@@ -911,6 +914,22 @@ class Wall:
         ttk.Button(menu, text="Setup", command=self.setup).pack(fill="x", pady=2)
         ttk.Button(menu, text="Report a bug", command=self.report_bug).pack(fill="x", pady=2)
         self.demo_button = ttk.Button(menu, text="Demo", command=self.toggle_demo)
+        self.sidebar_overlay = tk.Frame(root, bg=BG, padx=10, pady=10,
+                                        highlightbackground=BORDER, highlightthickness=1)
+        overlay_header = tk.Frame(self.sidebar_overlay, bg=BG)
+        overlay_header.pack(fill="x", pady=(0, 8))
+        tk.Label(overlay_header, image=icon, bg=BG, borderwidth=0).pack(side="left")
+        self.sidebar_back = ttk.Button(overlay_header, text="Back", command=self.back_or_exit_focus)
+        self.sidebar_back.pack(side="right")
+        self.sidebar_overlay_view = tk.Canvas(self.sidebar_overlay, width=1, height=1, bg=BG,
+                                             highlightthickness=0, yscrollincrement=28)
+        overlay_scroll = ttk.Scrollbar(self.sidebar_overlay, orient="vertical",
+                                       command=self.sidebar_overlay_view.yview)
+        overlay_scroll.pack(side="right", fill="y")
+        self.sidebar_overlay_view.configure(yscrollcommand=overlay_scroll.set)
+        self.sidebar_overlay_view.pack(side="left", fill="both", expand=True)
+        self.sidebar_overlay_window = self.sidebar_overlay_view.create_window(0, 0, anchor="nw")
+        self.sidebar_overlay_view.bind("<Configure>", self.resize_sidebar_overlay_content)
         self.update_sidebar(animate=False)
         root.bind("<Configure>", self.track_window_size)
         board = tk.Frame(root, bg=BG, pady=10)
@@ -1095,9 +1114,12 @@ class Wall:
                                 self.recording_fps if camera.motion_recording else 0,
                                 self.mobile_fps if self.mobile_viewer is not None and camera.kind != DEMO else 0)
                  for camera in cameras}
+        preview_ids = {camera.id for camera in self.visible_cameras()} if self.buffer_desktop else set()
         for camera_id, feed in list(self.feeds.items()):
             if sizes.get(camera_id) != feed.frame_size or rates.get(camera_id) != feed.fps or not executable:
                 self.stop_feed(camera_id)
+            else:
+                feed.set_preview_rate(self.desktop_fps if camera_id in preview_ids else 0)
         if executable:
             for camera in cameras:
                 if camera.id in self.feeds or (camera.username and not self.passwords.get(camera.id)):
@@ -1105,6 +1127,7 @@ class Wall:
                 feed = Feed(executable, camera, self.passwords.get(camera.id, ""), sizes[camera.id],
                             recording_folder=Path(self.recording_folder), fps=rates[camera.id],
                             recording_fps=self.recording_fps, prefer_nvenc=self.prefer_nvenc)
+                feed.set_preview_rate(self.desktop_fps if camera.id in preview_ids else 0)
                 self.feeds[camera.id] = feed
                 feed.start()
 
@@ -1128,9 +1151,7 @@ class Wall:
         return tuple(names.values())
 
     def update_sidebar(self, *, animate=True):
-        panel = self.sidebar_panel
-        self.sidebar_toggle.configure(text="Back" if panel else "Expand" if self.sidebar_collapsed else "Collapse")
-        self.sidebar_view.itemconfigure(self.sidebar_window, window=panel or self.sidebar_menu)
+        self.sidebar_toggle.configure(text="Expand" if self.sidebar_collapsed else "Collapse")
         self.sidebar_view.yview_moveto(0)
         if self.sidebar_collapsed:
             for widget in (self.summary, self.hide_offline_button, self.manage_groups_button, self.demo_button):
@@ -1147,7 +1168,7 @@ class Wall:
 
     def resize_sidebar(self, width=None, *, animate=False):
         width = width or max(self.root.winfo_width(), MIN_WINDOW_SIZE[0])
-        preferred = 525 if self.sidebar_panel else 218 if self.sidebar_collapsed else 292
+        preferred = 218 if self.sidebar_collapsed else 292
         target = min(preferred, width - 245)
         if target == self.sidebar_target_width:
             return
@@ -1188,19 +1209,33 @@ class Wall:
             self.sidebar_animation = None
 
     def resize_sidebar_content(self, event=None):
-        content = self.sidebar_panel or self.sidebar_menu
-        # Keep the panel controls at their final size while the viewport reveals them.
+        # Keep the menu controls at their final size while the sidebar expands.
         width = self.sidebar_target_width
         if float(self.sidebar_view.itemcget(self.sidebar_window, "width")) != width:
             self.sidebar_view.itemconfigure(self.sidebar_window, width=width)
-        self.sidebar_view.configure(scrollregion=(0, 0, width, content.winfo_reqheight()))
+        self.sidebar_view.configure(scrollregion=(0, 0, width, self.sidebar_menu.winfo_reqheight()))
+
+    def resize_sidebar_overlay_content(self, event=None):
+        if self.sidebar_panel is None:
+            return
+        width = self.sidebar_overlay_view.winfo_width()
+        if float(self.sidebar_overlay_view.itemcget(self.sidebar_overlay_window, "width")) != width:
+            self.sidebar_overlay_view.itemconfigure(self.sidebar_overlay_window, width=width)
+        self.sidebar_overlay_view.configure(scrollregion=(0, 0, width, self.sidebar_panel.winfo_reqheight()))
+
+    def place_sidebar_overlay(self, window_width):
+        self.sidebar_overlay.place(x=0, y=0, width=min(550, window_width - 220), relheight=1)
 
     def open_sidebar_panel(self, panel):
         previous, self.sidebar_panel = self.sidebar_panel, panel
         if previous is not None:
             previous.destroy()
-        panel.bind("<Configure>", self.resize_sidebar_content, add="+")
-        self.update_sidebar()
+        panel.bind("<Configure>", self.resize_sidebar_overlay_content, add="+")
+        self.sidebar_overlay_view.itemconfigure(self.sidebar_overlay_window, window=panel)
+        self.sidebar_overlay_view.yview_moveto(0)
+        self.place_sidebar_overlay(max(self.root.winfo_width(), MIN_WINDOW_SIZE[0]))
+        self.sidebar_overlay.lift()
+        self.sidebar_back.focus_set()
 
     def back_or_exit_focus(self, event=None):
         if self.sidebar_panel is not None:
@@ -1727,7 +1762,9 @@ class Wall:
         widget = str(event.widget)
         if event.widget == self.camera_list:
             return
-        if event.widget == self.sidebar_view or widget.startswith(f"{self.sidebar_view}."):
+        if event.widget == self.sidebar_overlay_view or widget.startswith(f"{self.sidebar_overlay_view}."):
+            view = self.sidebar_overlay_view
+        elif event.widget == self.sidebar_view or widget.startswith(f"{self.sidebar_view}."):
             view = self.sidebar_view
         elif event.widget == self.wall or widget.startswith(f"{self.wall}."):
             view = self.wall
@@ -1925,6 +1962,7 @@ class Wall:
         binding = canvas.bind("<Destroy>", lambda event: canvas.after_cancel(timer), add="+")
 
     def tick(self):
+        playback_time = monotonic()
         try:
             viewer, result = self.mobile_results.get_nowait()
         except Empty:
@@ -1953,7 +1991,8 @@ class Wall:
             else:
                 snapshot = ("Connecting", "Waiting for the first frame.", 0, None)
             if not self.focused or camera_id == self.focused:
-                tile.paint(*snapshot, frame_size=feed.frame_size if feed else GRID_SIZE,
+                preview = feed.desktop_snapshot(playback_time) if feed and self.buffer_desktop else snapshot
+                tile.paint(*preview, frame_size=feed.frame_size if feed else GRID_SIZE,
                            recorder=feed.recorder if feed else None,
                            video_bitrate=feed.video_bitrate() if feed else None)
         self.update_camera_list(snapshots)
@@ -2220,11 +2259,13 @@ class Wall:
             try:
                 atomic_text(PERFORMANCE_PATH, json.dumps({
                     **dict(zip(("desktop_fps", "recording_fps", "mobile_fps"), rates)),
+                    "buffer_desktop": buffer_desktop.get(),
                     "prefer_nvenc": prefer_nvenc.get()}))
             except OSError:
                 messagebox.showerror("Frame rates", "Could not save frame rate settings.", parent=dialog)
                 return
             self.desktop_fps, self.recording_fps, self.mobile_fps = rates
+            self.buffer_desktop = buffer_desktop.get()
             self.prefer_nvenc = prefer_nvenc.get()
             if self.mobile_viewer is not None:
                 self.mobile_viewer.max_fps = self.mobile_fps
@@ -2265,6 +2306,9 @@ class Wall:
                          state="readonly", width=9).pack(anchor="w")
         label(panel, "The decoder uses the highest required rate. Higher mobile limits increase PC load even without viewers.",
               color=MUTED, wraplength=415, justify="left").pack(anchor="w", pady=(4, 0))
+        buffer_desktop = tk.BooleanVar(value=self.buffer_desktop)
+        ttk.Checkbutton(panel, text="Buffer desktop previews by 500 ms", variable=buffer_desktop).pack(
+            anchor="w", pady=(6, 0))
 
         prefer_nvenc = tk.BooleanVar(value=self.prefer_nvenc)
         gpu_row = tk.Frame(panel, bg=BG)
@@ -2580,6 +2624,8 @@ class Wall:
             return
         if event is not None:
             self.resize_sidebar(event.width)
+            if self.sidebar_panel is not None:
+                self.place_sidebar_overlay(event.width)
         state = self.root.state()
         if state == "zoomed":
             self.window_maximized = True

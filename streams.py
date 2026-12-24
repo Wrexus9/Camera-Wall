@@ -8,6 +8,7 @@ import re
 import secrets
 import subprocess
 import threading
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.client import HTTPException
@@ -23,6 +24,7 @@ from motion import MotionRecorder, SENSITIVITY, VIDEO_FPS, h264_encoder_args, nv
 
 GRID_SIZE = (1280, 720)
 FOCUS_SIZE = (1920, 1080)
+DESKTOP_PREVIEW_DELAY = 0.5
 CONNECT_TIMEOUT = 12
 WEBRTC_CONNECT_TIMEOUT = 25
 STALL_TIMEOUT = 8
@@ -365,7 +367,7 @@ def stop_process(process):
 
 
 class Feed:
-    """Own one decoder. Publish a bounded, replaceable frame for the Tk thread."""
+    """Own one decoder and publish current frames with optional desktop buffering."""
 
     def __init__(self, ffmpeg, camera, password, frame_size=GRID_SIZE, recording_folder=None, *, fps=VIDEO_FPS, recording_fps=VIDEO_FPS, prefer_nvenc=False):
         self.frame_size = frame_size
@@ -387,6 +389,11 @@ class Feed:
         self.stop_event = threading.Event()
         self.frame = None
         self.sequence = 0
+        self.preview_rate = 0
+        self.preview_phase = 0
+        self.preview_frames = deque()
+        self.preview_frame = (0, None)
+        self.preview_playing = False
         self.status = "Connecting"
         self.detail = "Waiting for the first frame."
         self.last_frame = None
@@ -408,6 +415,37 @@ class Feed:
         with self.lock:
             return self.status, self.detail, self.sequence, self.frame
 
+    def set_preview_rate(self, fps):
+        with self.lock:
+            fps = min(fps, self.fps)
+            if fps == self.preview_rate:
+                return
+            self.preview_rate = fps
+            self.preview_phase = self.fps - fps
+            # Leave room for a playout frame and a short delivery burst.
+            self.preview_frames = deque(maxlen=math.ceil(fps * DESKTOP_PREVIEW_DELAY) + 2)
+            self.preview_frame = (self.sequence, None)
+            self.preview_playing = False
+
+    def desktop_snapshot(self, now):
+        with self.lock:
+            if not self.preview_rate:
+                return self.status, self.detail, self.sequence, self.frame
+            cutoff = now - DESKTOP_PREVIEW_DELAY
+            if not self.preview_frames:
+                self.preview_playing = False
+            elif self.preview_playing or self.preview_frames[0][0] <= cutoff:
+                # Consume at the display rate after filling the buffer. Skip stale
+                # frames when the UI falls behind to avoid accumulating latency.
+                while len(self.preview_frames) > 1 and self.preview_frames[1][0] <= cutoff:
+                    self.preview_frames.popleft()
+                _, sequence, frame = self.preview_frames.popleft()
+                self.preview_frame = (sequence, frame)
+                self.preview_playing = True
+            sequence, frame = self.preview_frame
+            detail = "Buffering preview…" if frame is None and self.frame is not None else self.detail
+            return self.status, detail, sequence, frame
+
     def video_bitrate(self):
         with self.lock:
             if self.status == "Live" and monotonic() - self.bitrate_sampled_at <= BITRATE_STALE_SECONDS:
@@ -418,6 +456,10 @@ class Feed:
         with self.lock:
             self.status, self.detail = status, detail
             self.frame = self.last_frame = None
+            self.preview_frames.clear()
+            self.preview_frame = (self.sequence, None)
+            self.preview_phase = self.fps - self.preview_rate
+            self.preview_playing = False
             self.bitrate = None
             self.bitrate_sampled_at = 0
 
@@ -545,6 +587,11 @@ class Feed:
                         self.last_frame = monotonic()
                         self.status = "Demo" if self.demo else "Live"
                         self.detail = ""
+                        if self.preview_rate:
+                            self.preview_phase += self.preview_rate
+                            if self.preview_phase >= self.fps:
+                                self.preview_phase -= self.fps
+                                self.preview_frames.append((self.last_frame, self.sequence, frame))
                     if self.recorder:
                         self.recording_phase += self.recording_fps
                         if self.recording_phase >= self.fps:
@@ -1324,7 +1371,7 @@ MOBILE_HTML = """<!doctype html>
 <title>Camera Wall</title><link rel="icon" href="/icon.png">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/app.css">
 <script defer src="/app.js"></script></head>
-<body data-mobile-max="30"><main><header><img src="/icon.png" alt=""><div><h1>Camera Wall <small class="mobile-version">v1.3.8</small></h1><p id="connection" role="status">Connecting…</p></div></header>
+<body data-mobile-max="30"><main><header><img src="/icon.png" alt=""><div><h1>Camera Wall <small class="mobile-version">v1.3.9</small></h1><p id="connection" role="status">Connecting…</p></div></header>
 <div class="controls"><label>Streaming profile<select id="profile"><option value="manual">Manual</option><option value="wifi">Home Wi-Fi</option><option value="cellular">Cellular</option><option value="low">Low bandwidth</option></select></label><button id="save-profile" type="button">Save profile</button><label>Camera group<select id="group"><option>All</option></select></label>
 <label class="check"><input type="checkbox" id="hide"> Hide offline</label>
 <label>Resolution<select id="quality"><option value="low">320 × 180</option><option value="balanced" selected>640 × 360</option><option value="high">960 × 540</option><option value="full">1280 × 720</option></select></label>
@@ -1372,7 +1419,7 @@ main.focus-view .preview img,main.focus-view .preview video{max-width:100%;max-h
 
 MOBILE_MANIFEST = """{"name":"Camera Wall","short_name":"Camera Wall","id":"/","start_url":"/","scope":"/","display":"standalone","background_color":"#101419","theme_color":"#101419","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png","purpose":"any"}]}"""
 
-MOBILE_SW = """const CACHE='camera-wall-ui-1.3.8';
+MOBILE_SW = """const CACHE='camera-wall-ui-1.3.9';
 self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
  for(const k of await caches.keys())if(k.startsWith('camera-wall-ui-'))await caches.delete(k);
