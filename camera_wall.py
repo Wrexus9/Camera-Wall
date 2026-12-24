@@ -764,7 +764,7 @@ class Wall:
         self.desktop_fps, self.recording_fps, self.mobile_fps = 10, 10, 30
         self.buffer_desktop = False
         self.prefer_nvenc = False
-        self.sidebar_mode = SIDEBAR_ANIMATED
+        self.sidebar_mode = SIDEBAR_OVERLAY
         try:
             performance = json.loads(PERFORMANCE_PATH.read_text(encoding="utf-8"))
             self.prefer_nvenc = performance.get("prefer_nvenc") is True
