@@ -1,8 +1,8 @@
 {
-  "version": "1.3.9",
+  "version": "1.3.10",
   "bootstrap": 1,
   "changes": [
-    "Camera tools open in an overlay over the sidebar, so opening and closing them leaves the camera tiles in place.",
-    "Setup offers an optional 500 ms buffer for desktop previews."
+    "Choose Instant, Animated, or Overlay sidebar expansion in Setup.",
+    "Camera tiles keep their current frames visible during sidebar resizing, and Overlay keeps the camera grid in place."
   ]
 }

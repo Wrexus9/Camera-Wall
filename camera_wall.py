@@ -65,6 +65,9 @@ CAMERA_STATUS_ORDER = {"Online": 0, "Connecting": 1, "Sign in": 2, "Paused": 3, 
 DEFAULT_WINDOW_SIZE = (1180, 775)
 MIN_WINDOW_SIZE = (730, 475)
 SIDEBAR_TRANSITION_SECONDS = 0.22
+SIDEBAR_COMPACT_WIDTH, SIDEBAR_EXPANDED_WIDTH = 218, 292
+SIDEBAR_INSTANT, SIDEBAR_ANIMATED, SIDEBAR_OVERLAY = "Instant", "Animated", "Overlay"
+SIDEBAR_MODES = (SIDEBAR_INSTANT, SIDEBAR_ANIMATED, SIDEBAR_OVERLAY)
 WINDOWS_APP_ID = "CameraWall.Desktop"
 FIT_GRID, MAIN_GRID, CYCLE_GRID = "2 × 2", "Main + 3", "Cycle"
 RESIZABLE_LAYOUTS = (FIT_GRID, MAIN_GRID)
@@ -574,6 +577,7 @@ class Tile:
         self.frame.bind("<Destroy>", self.cancel_hide_controls, add="+")
         for widget in (self.screen, self.info, self.controls):
             widget.bind("<Configure>", self.position_overlays, add="+")
+        self.screen.bind("<Configure>", self.position_preview, add="+")
 
     def cancel_hide_controls(self, event=None):
         if self.hide_controls_job is not None:
@@ -691,6 +695,11 @@ class Tile:
         else:
             self.bottom_label.place_forget()
 
+    def position_preview(self, event):
+        self.screen.coords(self.notice, event.width / 2, event.height / 2)
+        self.screen.coords(self.picture, event.width / 2, event.height / 2)
+        self.screen.itemconfigure(self.notice, width=max(40, event.width - 30))
+
     def paint(self, status, detail, sequence, pixels, frame_size=GRID_SIZE, recorder=None,
               video_bitrate=None):
         if video_bitrate is None:
@@ -721,9 +730,7 @@ class Tile:
         if overlay_changed:
             self.position_overlays()
         width, height = self.screen.winfo_width(), self.screen.winfo_height()
-        self.screen.coords(self.notice, width / 2, height / 2)
-        self.screen.coords(self.picture, width / 2, height / 2)
-        self.screen.itemconfigure(self.notice, text=detail, width=max(40, width - 30))
+        self.screen.itemconfigure(self.notice, text=detail)
         if pixels is None:
             if self.image is not None:
                 self.screen.itemconfigure(self.picture, image="")
@@ -738,8 +745,9 @@ class Tile:
         image = Image.frombytes("RGB", frame_size, pixels)
         if target != image.size:
             image = image.resize(target, Image.Resampling.BICUBIC)
-        self.image = ImageTk.PhotoImage(image, master=self.screen)
-        self.screen.itemconfigure(self.picture, image=self.image)
+        prepared = ImageTk.PhotoImage(image, master=self.screen)
+        self.screen.itemconfigure(self.picture, image=prepared)
+        self.image = prepared
         self.render_key = key
 
 
@@ -756,10 +764,13 @@ class Wall:
         self.desktop_fps, self.recording_fps, self.mobile_fps = 10, 10, 30
         self.buffer_desktop = False
         self.prefer_nvenc = False
+        self.sidebar_mode = SIDEBAR_ANIMATED
         try:
             performance = json.loads(PERFORMANCE_PATH.read_text(encoding="utf-8"))
             self.prefer_nvenc = performance.get("prefer_nvenc") is True
             self.buffer_desktop = performance.get("buffer_desktop") is True
+            if performance.get("sidebar_mode") in SIDEBAR_MODES:
+                self.sidebar_mode = performance["sidebar_mode"]
             for name in ("desktop_fps", "recording_fps", "mobile_fps"):
                 value = performance.get(name)
                 if type(value) is int and value in DESKTOP_FRAME_RATES:
@@ -790,6 +801,7 @@ class Wall:
         self.sidebar_animation = None
         self.sidebar_target_width = 0
         self.column_fit = None
+        self.grid_columns = 0
         self.tick_id = None
         self.demo = start_demo
         self.egg_keys = ""
@@ -854,8 +866,9 @@ class Wall:
         theme(root)
         root.protocol("WM_DELETE_WINDOW", self.close)
 
-        sidebar = tk.Frame(root, bg=PANEL, padx=10, pady=10)
-        sidebar.pack(side="left", fill="y")
+        self.sidebar_space = tk.Frame(root, bg=PANEL, width=1)
+        self.sidebar_space.pack(side="left", fill="y")
+        sidebar = self.sidebar = tk.Frame(root, bg=PANEL, padx=10, pady=10)
         sidebar_header = tk.Frame(sidebar, bg=PANEL)
         sidebar_header.pack(fill="x", pady=(0, 8))
         icon = ImageTk.PhotoImage(camera_wall_logo().resize((42, 42), Image.Resampling.LANCZOS), master=root)
@@ -870,6 +883,7 @@ class Wall:
         self.sidebar_view = tk.Canvas(self.sidebar_body, width=1, height=1, bg=PANEL,
                                      highlightthickness=0, yscrollincrement=28)
         sidebar_scroll = ttk.Scrollbar(self.sidebar_body, orient="vertical", command=self.sidebar_view.yview)
+        self.sidebar_chrome_width = 2 * int(sidebar.cget("padx")) + sidebar_scroll.winfo_reqwidth()
         self.sidebar_view.configure(yscrollcommand=sidebar_scroll.set)
         sidebar_scroll.pack(side="right", fill="y")
         self.sidebar_view.pack(side="left", fill="both", expand=True)
@@ -934,6 +948,7 @@ class Wall:
         root.bind("<Configure>", self.track_window_size)
         board = tk.Frame(root, bg=BG, pady=10)
         board.pack(side="left", fill="both", expand=True)
+        self.sidebar.lift(board)
         self.layout_bar = tk.Frame(board, bg=BG)
         self.page_label = label(self.layout_bar)
         self.page_back = ttk.Button(self.layout_bar, text="Previous", command=lambda: self.turn_page(-1))
@@ -1161,14 +1176,14 @@ class Wall:
             self.hide_offline_button.pack(before=self.sidebar_layout_label, anchor="w", pady=(4, 0))
             self.manage_groups_button.pack(before=self.sidebar_layout_label, fill="x", pady=4)
             self.demo_button.pack(fill="x", pady=2)
-        self.resize_sidebar(animate=animate)
+        self.resize_sidebar(animate=animate and self.sidebar_mode == SIDEBAR_ANIMATED)
         self.resize_sidebar_content()
         self.camera_list.configure(height=min(len(self.camera_list_rows or (None,)),
                                               3 if self.sidebar_collapsed else 5))
 
     def resize_sidebar(self, width=None, *, animate=False):
         width = width or max(self.root.winfo_width(), MIN_WINDOW_SIZE[0])
-        preferred = 218 if self.sidebar_collapsed else 292
+        preferred = SIDEBAR_COMPACT_WIDTH if self.sidebar_collapsed else SIDEBAR_EXPANDED_WIDTH
         target = min(preferred, width - 245)
         if target == self.sidebar_target_width:
             return
@@ -1185,15 +1200,22 @@ class Wall:
                 0, self.animate_sidebar, start_width, monotonic()
             )
         else:
-            self.sidebar_view.configure(width=target)
+            self.set_sidebar_width(target)
             if was_animating:
                 self.sidebar_animation = self.root.after_idle(self.finish_sidebar_animation)
+
+    def set_sidebar_width(self, width):
+        # Reserve only compact width when the expanded menu sits above the board.
+        reserved = SIDEBAR_COMPACT_WIDTH if self.sidebar_mode == SIDEBAR_OVERLAY else width
+        self.sidebar_space.configure(width=reserved + self.sidebar_chrome_width)
+        self.sidebar.place(x=0, y=0, width=width + self.sidebar_chrome_width, relheight=1)
+        self.sidebar_view.configure(width=width)
 
     def animate_sidebar(self, start_width, started_at):
         progress = min(1.0, (monotonic() - started_at) / SIDEBAR_TRANSITION_SECONDS)
         eased = 1 - (1 - progress) ** 3
         width = round(start_width + (self.sidebar_target_width - start_width) * eased)
-        self.sidebar_view.configure(width=width)
+        self.set_sidebar_width(width)
         if progress < 1:
             self.sidebar_animation = self.root.after(16, self.animate_sidebar, start_width, started_at)
         else:
@@ -1240,6 +1262,8 @@ class Wall:
     def back_or_exit_focus(self, event=None):
         if self.sidebar_panel is not None:
             self.sidebar_panel.destroy()
+        elif self.sidebar_mode == SIDEBAR_OVERLAY and not self.sidebar_collapsed:
+            self.toggle_sidebar()
         else:
             self.exit_focus()
         return "break"
@@ -1570,19 +1594,13 @@ class Wall:
         self.wall.itemconfigure(self.canvas_window, width=width)
         tiles = list(self.tiles.values())
         layout = self.layout.get()
-        for index in range(4):
-            self.content.grid_columnconfigure(index, weight=0, uniform="")
         if not tiles:
             self.wall.itemconfigure(self.canvas_window, height=0)
             self.clear_fit_dividers()
             self.show_layout_controls(layout, 1)
-            self.content.grid_columnconfigure(0, weight=1)
+            self.set_grid_columns(1)
             self.set_scroll_region()
             return
-        for tile in tiles:
-            tile.frame.grid_remove()
-            tile.frame.place_forget()
-            tile.screen.pack_configure(fill="x", expand=False)
         self.no_live_notice.grid_remove()
         focused_tile = self.tiles.get(self.focused)
         if focused_tile is not None:
@@ -1592,18 +1610,21 @@ class Wall:
         else:
             tiles.sort(key=lambda tile: tile.camera.id not in self.receiving_video)
         if not tiles:
+            self.hide_tiles_except(())
             self.wall.itemconfigure(self.canvas_window, height=0)
             self.clear_fit_dividers()
             self.show_layout_controls(layout, 1)
-            self.content.grid_columnconfigure(0, weight=1)
+            self.set_grid_columns(1)
             self.no_live_notice.grid(row=0, column=0, sticky="ew", pady=24)
             self.set_scroll_region()
             return
         if not self.focused and layout in WINDOW_FIT_LAYOUTS:
+            self.set_grid_columns(0)
             self.arrange_window_fit(layout, tiles, width)
             self.set_scroll_region()
             return
         self.clear_fit_dividers()
+        self.hide_tiles_except(tiles)
         self.wall.itemconfigure(self.canvas_window, height=0)
         self.show_layout_controls("", 1)
         if self.focused:
@@ -1612,13 +1633,15 @@ class Wall:
             columns = min(len(tiles), max(1, min(3, width // 460)))
         else:
             columns = min(int(layout[0]), len(tiles))
-        for index in range(columns):
-            self.content.grid_columnconfigure(index, weight=1, uniform="feeds")
+        self.set_grid_columns(columns)
         video_height = max(95, int((width / columns - 15) * GRID_SIZE[1] / GRID_SIZE[0]))
         preview_height = video_height
         if columns == 1:
             preview_height = min(video_height, max(1, self.wall.winfo_height() - 11))
         for index, tile in enumerate(tiles):
+            if tile.frame.winfo_manager() != "grid":
+                tile.frame.place_forget()
+                tile.screen.pack_configure(fill="x", expand=False)
             tile.frame.grid(row=index // columns, column=index % columns, rowspan=1,
                             sticky="ew", padx=6, pady=(0, 11))
             tile.screen.configure(height=preview_height, width=1)
@@ -1627,6 +1650,19 @@ class Wall:
         if columns == 1:
             self.column_fit = self.root.after_idle(self.fit_one_column, tiles, video_height)
         self.set_scroll_region()
+
+    def set_grid_columns(self, count):
+        if self.grid_columns != count:
+            self.grid_columns = count
+            for index in range(4):
+                active = index < count
+                self.content.grid_columnconfigure(index, weight=int(active), uniform="feeds" if active else "")
+
+    def hide_tiles_except(self, tiles):
+        # Keep the current video visible when resizing tiles in the same layout.
+        for tile in set(self.tiles.values()).difference(tiles):
+            tile.frame.grid_remove()
+            tile.frame.place_forget()
 
     def show_layout_controls(self, layout, pages):
         state = (layout, pages > 1)
@@ -1673,6 +1709,7 @@ class Wall:
         self.layout_page = min(self.layout_page, pages - 1)
         self.show_layout_controls(layout, pages)
         page = tiles[self.layout_page * per_page:(self.layout_page + 1) * per_page]
+        self.hide_tiles_except([main, *page] if main else page)
         if main:
             columns = [[main], page] if page else [[main]]
         elif len(page) <= 1:
@@ -1701,9 +1738,11 @@ class Wall:
                 top = ys[row] + (gap // 2 if row else 0)
                 bottom = ys[row + 1] - (gap // 2 if row + 1 < len(members) else 0)
                 tile_width = max(1, right - left)
+                if tile.frame.winfo_manager() != "place":
+                    tile.frame.grid_remove()
+                    tile.screen.configure(width=1, height=1)
+                    tile.screen.pack_configure(fill="both", expand=True)
                 tile.arrange_controls(tile_width)
-                tile.screen.configure(width=1, height=1)
-                tile.screen.pack_configure(fill="both", expand=True)
                 tile.frame.place(x=left, y=top, width=tile_width, height=max(1, bottom - top))
             for index in range(1, len(ys) - 1):
                 self.divider(row_key, "y", index, ys, left, ys[index] - gap // 2, right-left, gap, used)
@@ -2191,7 +2230,13 @@ class Wall:
 
     def setup(self):
         dialog = panel = SidebarPanel(self, "Setup")
-        label(panel, "FFmpeg", size=12, bold=True).pack(anchor="w")
+        sidebar_mode = tk.StringVar(value=self.sidebar_mode)
+        label(panel, "Sidebar expansion", size=12, bold=True).pack(anchor="w")
+        ttk.Combobox(panel, textvariable=sidebar_mode, values=SIDEBAR_MODES,
+                     state="readonly", width=14).pack(anchor="w", pady=(4, 0))
+        label(panel, "Overlay keeps the camera grid the same size while the sidebar expands.",
+              color=MUTED, wraplength=415, justify="left").pack(anchor="w", pady=(4, 0))
+        label(panel, "FFmpeg", size=12, bold=True).pack(anchor="w", pady=(12, 0))
         label(panel, "Camera Wall uses FFmpeg to open the video feeds.",
               color=MUTED).pack(anchor="w", pady=(5, 6))
         current = self.get_ffmpeg()
@@ -2256,13 +2301,22 @@ class Wall:
             except ValueError:
                 messagebox.showerror("Frame rates", "Select a listed frame rate.", parent=dialog)
                 return
+            mobile_settings = (mobile_enabled.get(), login, mobile_autostart.get())
+            mobile_changed = mobile_settings != (self.mobile_enabled, self.mobile_login, self.mobile_autostart)
+            restart_feeds = mobile_changed or (
+                selected, str(folder), rates, prefer_nvenc.get()
+            ) != (
+                self.ffmpeg_path, self.recording_folder,
+                (self.desktop_fps, self.recording_fps, self.mobile_fps), self.prefer_nvenc,
+            )
             try:
                 atomic_text(PERFORMANCE_PATH, json.dumps({
                     **dict(zip(("desktop_fps", "recording_fps", "mobile_fps"), rates)),
                     "buffer_desktop": buffer_desktop.get(),
+                    "sidebar_mode": sidebar_mode.get(),
                     "prefer_nvenc": prefer_nvenc.get()}))
             except OSError:
-                messagebox.showerror("Frame rates", "Could not save frame rate settings.", parent=dialog)
+                messagebox.showerror("Setup", "Could not save performance settings.", parent=dialog)
                 return
             self.desktop_fps, self.recording_fps, self.mobile_fps = rates
             self.buffer_desktop = buffer_desktop.get()
@@ -2270,23 +2324,29 @@ class Wall:
             if self.mobile_viewer is not None:
                 self.mobile_viewer.max_fps = self.mobile_fps
                 self.mobile_viewer.prefer_nvenc = self.prefer_nvenc
-            if (self.mobile_enabled, self.mobile_login, self.mobile_autostart) != (
-                    mobile_enabled.get(), login, mobile_autostart.get()):
+            if mobile_changed:
                 try:
                     atomic_text(MOBILE_PATH, json.dumps({"enabled": mobile_enabled.get(), "login": login,
                                                          "autostart": mobile_autostart.get()}))
                 except OSError:
                     messagebox.showerror("Mobile access", "Could not save mobile settings.", parent=dialog)
                     return
-                self.mobile_enabled, self.mobile_login = mobile_enabled.get(), login
-                self.mobile_autostart = mobile_autostart.get()
+                self.mobile_enabled, self.mobile_login, self.mobile_autostart = mobile_settings
                 self.configure_mobile()
             self.ffmpeg_path = selected
             self.recording_folder = str(folder)
             self.retention_days = days
-            for camera_id in list(self.feeds):
-                self.stop_feed(camera_id)
-            self.rebuild()
+            if restart_feeds:
+                for camera_id in list(self.feeds):
+                    self.stop_feed(camera_id)
+                self.rebuild()
+            else:
+                self.reconcile_feeds(self.active_cameras())
+            if self.sidebar_mode != sidebar_mode.get():
+                self.cancel_sidebar_animation()
+                self.sidebar_mode = sidebar_mode.get()
+                self.set_sidebar_width(self.sidebar_target_width)
+                self.arrange()
             dialog.destroy()
 
         ttk.Button(row, text="Browse…", command=browse).pack(side="left", padx=(8, 0))
