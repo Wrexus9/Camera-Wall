@@ -31,7 +31,7 @@ from updates import (
     download_github_update, latest_github_update, stage_package, startup_updates_enabled,
     submit_bug_report,
 )
-from motion import (RECORDING_PREVIEW_SIZE, SENSITIVITY, camera_slug, delete_expired_recordings,
+from motion import (RECORDING_PREVIEW_SIZE, SENSITIVITY, camera_recording_folder, camera_slug, delete_expired_recordings,
                     expired_recordings, nvenc_available, recent_recordings, recording_details,
                     recording_preview)
 from streams import (
@@ -2094,6 +2094,19 @@ class Wall:
         selected_path = None
         preview_busy = False
 
+        def open_path(path):
+            if os.name == "nt":
+                os.startfile(path)
+            else:
+                command = "open" if sys.platform == "darwin" else "xdg-open"
+                subprocess.Popen([command, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def open_folder():
+            try:
+                open_path(camera_recording_folder(folder, camera.id, camera.name))
+            except OSError as error:
+                messagebox.showerror("Could not open camera folder", str(error), parent=panel)
+
         def play(event=None):
             selected = listing.selection()
             if not selected:
@@ -2102,12 +2115,7 @@ class Wall:
             try:
                 if not path.is_file():
                     raise OSError("The recording is no longer in the folder.")
-                if os.name == "nt":
-                    os.startfile(path)
-                else:
-                    command = "open" if sys.platform == "darwin" else "xdg-open"
-                    subprocess.Popen([command, str(path)], stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL)
+                open_path(path)
             except OSError as error:
                 messagebox.showerror("Could not open recording", str(error), parent=panel)
 
@@ -2232,6 +2240,7 @@ class Wall:
 
         refresh_button = ttk.Button(buttons, text="Refresh", command=refresh)
         refresh_button.pack(side="left")
+        ttk.Button(buttons, text="Open folder", command=open_folder).pack(side="left", padx=(8, 0))
         play_button = ttk.Button(buttons, text="Play clip", style="Accent.TButton", command=play)
         play_button.pack(side="right")
         choose_clip()

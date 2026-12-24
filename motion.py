@@ -11,6 +11,7 @@ import threading
 import uuid
 from collections import deque
 from datetime import datetime
+from itertools import chain
 from queue import Empty, Full, Queue
 from time import monotonic
 
@@ -31,10 +32,12 @@ CLIP_NAME = re.compile(
     r"[0-9a-f]{8}(?:_cam-(?P<camera>[0-9a-f]{32}))?\.mp4",
     re.IGNORECASE,
 )
+CAMERA_FOLDER_NAME = re.compile(r"[\w-]{1,32}--(?P<camera>[0-9a-f]{32})", re.IGNORECASE)
 
 
 _NVENC_CACHE = {}
 _NVENC_LOCK = threading.Lock()
+_CAMERA_FOLDER_LOCK = threading.Lock()
 
 
 def h264_encoder_args(hardware, crf, fps, *, live=False):
@@ -82,8 +85,50 @@ def camera_clip_id(camera_id):
     return hashlib.sha256(camera_id.encode("utf-8")).hexdigest()[:32]
 
 
-def expired_recordings(folder, cutoff):
-    """Find finalized Camera Wall clips older than the local recording cutoff."""
+def camera_folder_identity(path):
+    match = CAMERA_FOLDER_NAME.fullmatch(path.name)
+    if match is None:
+        return None
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return match["camera"].lower()
+    return None
+
+
+def camera_recording_folders(folder, identity=None):
+    try:
+        for path in folder.iterdir():
+            owner = camera_folder_identity(path)
+            if owner is not None and (identity is None or owner == identity):
+                yield path, owner
+    except FileNotFoundError:
+        return
+
+
+def camera_recording_folder(folder, camera_id, name):
+    """Create or reuse the camera's folder, including after a camera rename."""
+    identity = camera_clip_id(camera_id)
+    preferred = folder / f"{camera_slug(name)[:32]}--{identity}"
+    with _CAMERA_FOLDER_LOCK:
+        if camera_folder_identity(preferred) == identity:
+            return preferred
+        existing = min((path for path, _ in camera_recording_folders(folder, identity)), default=None)
+        if existing is not None:
+            return existing
+        preferred.mkdir(parents=True, exist_ok=True)
+        if camera_folder_identity(preferred) != identity:
+            raise OSError(f"The camera recordings folder is not a regular directory: {preferred}")
+        return preferred
+
+
+def valid_camera_recording_folder(folder, path, camera_id):
+    return path.parent == folder and camera_folder_identity(path) == camera_clip_id(camera_id)
+
+
+def recordings_in(folder):
     try:
         for path in folder.iterdir():
             match = CLIP_NAME.fullmatch(path.name)
@@ -93,17 +138,30 @@ def expired_recordings(folder, cutoff):
                 recorded_at = datetime.strptime(match["date"], CLIP_DATE)
             except ValueError:
                 continue
-            if recorded_at >= cutoff:
-                continue
             try:
                 info = path.lstat()
             except FileNotFoundError:
                 continue
             if (stat.S_ISREG(info.st_mode)
                     and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                yield path
+                yield recorded_at, path, match["name"].casefold(), (match["camera"] or "").lower()
     except FileNotFoundError:
         return
+
+
+def stored_recordings(folder, identity=None):
+    # The root also contains clips created before per-camera folders existed.
+    for directory, owner in chain(((folder, None),), camera_recording_folders(folder, identity)):
+        for recorded_at, path, slug, tagged in recordings_in(directory):
+            if owner is None or tagged == owner:
+                yield recorded_at, path, slug, tagged
+
+
+def expired_recordings(folder, cutoff):
+    """Find finalized Camera Wall clips older than the local recording cutoff."""
+    for recorded_at, path, _, _ in stored_recordings(folder):
+        if recorded_at < cutoff:
+            yield path
 
 
 def delete_expired_recordings(folder, cutoff):
@@ -121,27 +179,11 @@ def recent_recordings(folder, camera_id, legacy_name, limit=50):
     identity = camera_clip_id(camera_id)
 
     def matches():
-        for path in folder.iterdir():
-            match = CLIP_NAME.fullmatch(path.name)
-            if match is None:
-                continue
-            tagged = match["camera"]
-            if tagged:
-                belongs = tagged.lower() == identity
-            else:
-                belongs = legacy_name and match["name"].casefold() == legacy_name
-            if not belongs or not path.is_file():
-                continue
-            try:
-                recorded_at = datetime.strptime(match["date"], CLIP_DATE)
-            except ValueError:
-                continue
-            yield recorded_at, path
+        for recorded_at, path, slug, tagged in stored_recordings(folder, identity):
+            if tagged == identity or (not tagged and slug == legacy_name):
+                yield recorded_at, path
 
-    try:
-        return heapq.nlargest(limit, matches(), key=lambda clip: (clip[0], clip[1].name))
-    except FileNotFoundError:
-        return []
+    return heapq.nlargest(limit, matches(), key=lambda clip: (clip[0], clip[1].name))
 
 
 def recording_preview_path(path):
@@ -229,6 +271,7 @@ class MotionRecorder:
         self.last_encoded = None
         self.next_write = None
         self.name = camera_slug(name)
+        self.camera_id = camera_id
         self.clip_tag = f"_cam-{camera_clip_id(camera_id)}" if camera_id is not None else ""
         self.threshold = SENSITIVITY[sensitivity]
         self.pending = Queue(maxsize=4)
@@ -267,11 +310,15 @@ class MotionRecorder:
             self.thread.join(1)
 
     def _open_clip(self, now, trigger):
-        self.folder.mkdir(parents=True, exist_ok=True)
+        folder = self.folder
+        if self.camera_id is not None:
+            folder = camera_recording_folder(folder, self.camera_id, self.name)
+        else:
+            folder.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime(CLIP_DATE)
         filename = f"{self.name}_{stamp}_{uuid.uuid4().hex[:8]}{self.clip_tag}"
-        self.part = self.folder / f".{filename}.part.mp4"
-        self.destination = self.folder / f"{filename}.mp4"
+        self.part = folder / f".{filename}.part.mp4"
+        self.destination = folder / f"{filename}.mp4"
         preview = trigger.copy()
         preview.thumbnail(RECORDING_PREVIEW_SIZE, Image.Resampling.BILINEAR)
         buffer = io.BytesIO()

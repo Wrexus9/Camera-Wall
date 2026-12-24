@@ -937,7 +937,7 @@ class MobileViewer:
         from urllib.parse import urlsplit, unquote, parse_qs
         from io import BytesIO
         from PIL import Image
-        from motion import camera_slug, recent_recordings
+        from motion import camera_slug, recent_recordings, valid_camera_recording_folder
 
         self.max_fps = max_fps
         self.prefer_nvenc = prefer_nvenc
@@ -1267,7 +1267,8 @@ class MobileViewer:
                         info = clip.lstat()
                         if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                             continue
-                        token = hashlib.sha256(f"{camera_id}\0{clip.name}".encode()).hexdigest()
+                        relative_path = clip.relative_to(folder).as_posix()
+                        token = hashlib.sha256(f"{camera_id}\0{relative_path}".encode()).hexdigest()
                         paths[token] = (camera_id, clip)
                         entries.append({"id": token, "time": timestamp.isoformat(), "bytes": info.st_size})
                 except OSError:
@@ -1286,11 +1287,13 @@ class MobileViewer:
                     entry = owner.clips.get(token)
                     folder = owner.recording_folder
                     ids = {c["id"] for c in owner.catalog}
-                if not entry or entry[0] not in ids or entry[1].parent != folder:
+                if not entry or folder is None or entry[0] not in ids:
                     self.reply(404)
                     return
-                clip = entry[1]
+                camera_id, clip = entry
                 try:
+                    if clip.parent != folder and not valid_camera_recording_folder(folder, clip.parent, camera_id):
+                        raise OSError()
                     info = clip.lstat()
                     if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                         raise OSError()
