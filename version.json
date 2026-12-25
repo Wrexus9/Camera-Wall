@@ -1,8 +1,10 @@
 {
-  "version": "1.3.10",
+  "version": "1.3.11",
   "bootstrap": 1,
   "changes": [
-    "Choose Instant, Animated, or Overlay sidebar expansion in Setup.",
-    "Camera tiles keep their current frames visible during sidebar resizing, and Overlay keeps the camera grid in place."
+    "Eight opt-in holiday themes decorate desktop camera borders on local dates, with year-round previews in Setup.",
+    "New motion clips and their thumbnails save in per-camera folders. Open a camera’s folder from Recordings, where earlier clips still appear.",
+    "Recording previews scale to the overlay width up to 480 × 270.",
+    "Overlay is the default sidebar expansion mode when no preference has been saved."
   ]
 }
