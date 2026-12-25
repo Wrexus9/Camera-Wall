@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 import webbrowser
 from io import BytesIO
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, font as tkfont, messagebox, ttk
@@ -68,6 +68,16 @@ SIDEBAR_TRANSITION_SECONDS = 0.22
 SIDEBAR_COMPACT_WIDTH, SIDEBAR_EXPANDED_WIDTH = 218, 292
 SIDEBAR_INSTANT, SIDEBAR_ANIMATED, SIDEBAR_OVERLAY = "Instant", "Animated", "Overlay"
 SIDEBAR_MODES = (SIDEBAR_INSTANT, SIDEBAR_ANIMATED, SIDEBAR_OVERLAY)
+HOLIDAY_THEMES = {
+    "christmas": ("Christmas", "#3d946a"),
+    "thanksgiving": ("Thanksgiving", "#a66235"),
+    "easter": ("Easter", "#b798cc"),
+    "july_fourth": ("Fourth of July", "#637cba"),
+    "cinco_de_mayo": ("Cinco de Mayo", "#2d9e83"),
+    "halloween": ("Halloween", "#ba633a"),
+    "new_year": ("New Year’s", "#9c8e65"),
+    "valentines": ("Valentine’s Day", "#a85b74"),
+}
 WINDOWS_APP_ID = "CameraWall.Desktop"
 FIT_GRID, MAIN_GRID, CYCLE_GRID = "2 × 2", "Main + 3", "Cycle"
 RESIZABLE_LAYOUTS = (FIT_GRID, MAIN_GRID)
@@ -98,6 +108,39 @@ def load_group_layouts():
     except (OSError, ValueError, AttributeError):
         return {}
 
+
+def easter_sunday(year):
+    """Find Western Easter using the Gregorian computus."""
+    golden_year = year % 19
+    century, year_of_century = divmod(year, 100)
+    century_quarters, century_remainder = divmod(century, 4)
+    lunar_correction = (century - (century + 8) // 25 + 1) // 3
+    epact = (19 * golden_year + century - century_quarters - lunar_correction + 15) % 30
+    year_quarters, year_remainder = divmod(year_of_century, 4)
+    weekday = (32 + 2 * century_remainder + 2 * year_quarters - epact - year_remainder) % 7
+    late_moon = (golden_year + 11 * epact + 22 * weekday) // 451
+    month, day = divmod(epact + weekday - 7 * late_moon + 114, 31)
+    return date(year, month, day + 1)
+
+
+def holiday_on(day, selected):
+    if "new_year" in selected and (day.month, day.day) in ((12, 31), (1, 1)):
+        return "new_year"
+    year = day.year
+    easter = easter_sunday(year)
+    thanksgiving_week = date(year, 11, 22)
+    thanksgiving = thanksgiving_week + timedelta(days=(3 - thanksgiving_week.weekday()) % 7)
+    windows = {
+        "christmas": (date(year, 12, 18), date(year, 12, 25)),
+        "thanksgiving": (thanksgiving, thanksgiving + timedelta(days=3)),
+        "easter": (easter - timedelta(days=2), easter),
+        "july_fourth": (date(year, 7, 3), date(year, 7, 5)),
+        "cinco_de_mayo": (date(year, 5, 5), date(year, 5, 5)),
+        "halloween": (date(year, 10, 29), date(year, 10, 31)),
+        "valentines": (date(year, 2, 14), date(year, 2, 14)),
+    }
+    return next((theme for theme, (start, end) in windows.items()
+                 if theme in selected and start <= day <= end), None)
 
 
 def load_window_settings():
@@ -516,6 +559,94 @@ def overlay_bounds(width, height, frame_size, minimum_width=0, minimum_height=0)
     return ((width - image_width) // 2, (height - image_height) // 2, image_width, image_height)
 
 
+HOLIDAY_TRIM_TAG = "holiday-trim"
+
+
+def draw_holiday_trim(canvas, theme):
+    """Draw static ornaments along the canvas edges, independently of the video."""
+    canvas.delete(HOLIDAY_TRIM_TAG)
+    width, height = canvas.winfo_width(), canvas.winfo_height()
+    if theme is None or width < 84 or height < 60:
+        return
+    canvas.create_rectangle(1, 1, width - 2, height - 2, outline=HOLIDAY_THEMES[theme][1],
+                            tags=HOLIDAY_TRIM_TAG)
+    top, bottom = 6, height - 7
+    across = range(20, width - 14, max(32, width // 18))
+    down = range(21, height - 14, max(32, height // 15))
+
+    def mark(shape, x, y, color, *points):
+        coords = [value + (y if index % 2 else x) for index, value in enumerate(points)]
+        shape(coords, fill=color, outline="", tags=HOLIDAY_TRIM_TAG)
+
+    oval, polygon = canvas.create_oval, canvas.create_polygon
+
+    if theme == "christmas":
+        colors = ("#fa696c", "#ffda83", "#69d6a5", "#78bfff")
+        bulbs = [(x, edge) for edge in (top, bottom) for x in across]
+        bulbs += [(edge, y) for edge in (top, width - 7) for y in down]
+        for i, (x, y) in enumerate(bulbs):
+            mark(oval, x, y, colors[i % len(colors)], -3, -3, 3, 4)
+            mark(oval, x, y, "#fff5cf", -1, -2, 1, 0)
+    elif theme == "thanksgiving":
+        leaves = ("#b8734b", "#e38a49", "#f1c56c")
+        for i, x in enumerate(across):
+            mark(polygon, x, top + 2, leaves[i % len(leaves)], -6, 1, -2, -5, 6, -4, 3, 2, -3, 5)
+            mark(polygon, x, bottom - 2, leaves[(i + 1) % len(leaves)], -5, -4, 1, -3, 6, 3, 0, 5, -4, 2)
+        x = width // 2
+        for dx, color in zip((-8, -4, 0, 4, 8), (*leaves, leaves[1], leaves[0])):
+            mark(oval, x + dx, bottom - 5, color, -4, -9, 4, 3)
+        mark(oval, x, bottom, "#814a38", -6, -6, 7, 5)
+        mark(oval, x + 3, bottom - 4, "#ad7653", -3, -3, 3, 3)
+        mark(polygon, x + 7, bottom - 4, "#f1c56c", -2, -2, 3, 0, -2, 2)
+    elif theme == "easter":
+        dyes = ("#f3abc9", "#a9d5f4", "#e9cd84", "#9edcb4", "#bdabed")
+        for i, x in enumerate(across):
+            mark(oval, x, bottom - 1, dyes[i % len(dyes)], -4, -6, 4, 5)
+            mark(oval, x, bottom - 1, "#f7eee4", -2, -1, 0, 1)
+        for x in (width // 3, 2 * width // 3):
+            for dx in (-3, 3):
+                mark(oval, x + dx, top + 1, "#f2e4d9", -2, -5, 2, 5)
+                mark(oval, x + dx, top + 1, "#e5a7bc", -1, -3, 1, 3)
+            mark(oval, x, top + 8, "#f2e4d9", -6, -5, 6, 5)
+            mark(oval, x, top + 9, "#c8869e", -1, -1, 1, 1)
+    elif theme == "july_fourth":
+        colors = ("#f87982", "#f6eddc", "#7da9f5")
+        for i, (x, y) in enumerate(((width // 4, top + 3), (width // 2, bottom - 3),
+                                    (3 * width // 4, top + 3))):
+            for dx, dy in ((0, 8), (6, 6), (8, 0), (6, -6), (0, -8), (-6, -6), (-8, 0), (-6, 6)):
+                color = colors[i]
+                canvas.create_line(x + dx / 2, y + dy / 2, x + dx, y + dy,
+                                   fill=color, width=2, tags=HOLIDAY_TRIM_TAG)
+            mark(oval, x, y, colors[(i + 1) % len(colors)], -2, -2, 2, 2)
+    elif theme == "cinco_de_mayo":
+        colors = ("#ed757e", "#e8bb57", "#4fc5a8", "#ba85d7", "#639fe7")
+        for i, x in enumerate(across):
+            mark(polygon, x, top + 2, colors[i % len(colors)], -8, -5, 8, -5, 8, 5,
+                 5, 3, 2, 5, 0, 3, -2, 5, -5, 3, -8, 5)
+            for dx in (-4, 0, 4):
+                mark(oval, x + dx, top + 2, SCREEN, -1, -2, 1, 0)
+    elif theme == "halloween":
+        for x in (width // 4, 3 * width // 4):
+            mark(oval, x, bottom - 1, "#dc702e", -8, -5, 8, 6)
+            mark(oval, x, bottom - 1, "#f4a04d", -5, -5, 5, 6)
+            mark(polygon, x, bottom - 1, "#93775b", -1, -4, -2, -8, 2, -8, 2, -4)
+        for x in (width // 3, 2 * width // 3):
+            mark(polygon, x, top + 4, "#a88bc8", -10, -4, -4, -1, -2, -4, 0, -1,
+                 2, -4, 4, -1, 10, -4, 7, 3, 3, 1, 0, 5, -3, 1, -7, 3)
+    elif theme == "new_year":
+        colors = ("#edc87a", "#dbe0e9", "#b38abe")
+        for i, x in enumerate(across):
+            for y in (top + i % 3, bottom - i % 3):
+                mark(polygon, x, y, colors[i % len(colors)], -2, -4, 2, -3, 1, 3, -3, 2)
+                mark(oval, x + 8, y, colors[(i + 1) % len(colors)], -1, -1, 1, 1)
+    elif theme == "valentines":
+        for x, y in ((top + 5, top + 2), (width - 12, top + 2),
+                     (top + 5, bottom - 2), (width - 12, bottom - 2)):
+            mark(oval, x - 2, y, "#f497b4", -3, -3, 3, 3)
+            mark(oval, x + 2, y, "#f497b4", -3, -3, 3, 3)
+            mark(polygon, x, y, "#f497b4", -5, 1, 5, 1, 0, 6)
+
+
 class Tile:
     def __init__(self, wall, parent, camera):
         self.wall, self.camera = wall, camera
@@ -699,6 +830,12 @@ class Tile:
         self.screen.coords(self.notice, event.width / 2, event.height / 2)
         self.screen.coords(self.picture, event.width / 2, event.height / 2)
         self.screen.itemconfigure(self.notice, width=max(40, event.width - 30))
+        if self.wall.active_holiday is not None:
+            self.update_holiday_trim()
+
+    def update_holiday_trim(self):
+        draw_holiday_trim(self.screen, self.wall.active_holiday)
+        self.screen.tag_raise(HOLIDAY_TRIM_TAG, self.picture)
 
     def paint(self, status, detail, sequence, pixels, frame_size=GRID_SIZE, recorder=None,
               video_bitrate=None):
@@ -765,12 +902,22 @@ class Wall:
         self.buffer_desktop = False
         self.prefer_nvenc = False
         self.sidebar_mode = SIDEBAR_OVERLAY
+        self.holiday_themes_enabled = False
+        self.enabled_holidays = set()
+        self.holiday_day = None
+        self.active_holiday = None
         try:
             performance = json.loads(PERFORMANCE_PATH.read_text(encoding="utf-8"))
             self.prefer_nvenc = performance.get("prefer_nvenc") is True
             self.buffer_desktop = performance.get("buffer_desktop") is True
             if performance.get("sidebar_mode") in SIDEBAR_MODES:
                 self.sidebar_mode = performance["sidebar_mode"]
+            holiday_settings = performance.get("holiday_themes")
+            if isinstance(holiday_settings, dict):
+                self.holiday_themes_enabled = holiday_settings.get("enabled") is True
+                selected = holiday_settings.get("selected")
+                if isinstance(selected, list):
+                    self.enabled_holidays = {theme for theme in HOLIDAY_THEMES if theme in selected}
             for name in ("desktop_fps", "recording_fps", "mobile_fps"):
                 value = performance.get(name)
                 if type(value) is int and value in DESKTOP_FRAME_RATES:
@@ -2000,7 +2147,21 @@ class Wall:
         timer = canvas.after(2400, clear)
         binding = canvas.bind("<Destroy>", lambda event: canvas.after_cancel(timer), add="+")
 
+    def refresh_holiday_theme(self, *, force=False):
+        theme = None
+        if self.holiday_themes_enabled:
+            today = date.today()
+            if self.holiday_day == today and not force:
+                return
+            self.holiday_day = today
+            theme = holiday_on(today, self.enabled_holidays)
+        if theme != self.active_holiday:
+            self.active_holiday = theme
+            for tile in self.tiles.values():
+                tile.update_holiday_trim()
+
     def tick(self):
+        self.refresh_holiday_theme()
         playback_time = monotonic()
         try:
             viewer, result = self.mobile_results.get_nowait()
@@ -2258,6 +2419,43 @@ class Wall:
                      state="readonly", width=14).pack(anchor="w", pady=(4, 0))
         label(panel, "Overlay keeps the camera grid the same size while the sidebar expands.",
               color=MUTED, wraplength=415, justify="left").pack(anchor="w", pady=(4, 0))
+        holidays = tk.Frame(panel, bg=BG)
+        holidays.pack(fill="x", pady=(14, 0))
+        label(holidays, "Holiday themes", size=12, bold=True).pack(anchor="w", pady=(0, 5))
+        holiday_enabled = tk.BooleanVar(value=self.holiday_themes_enabled)
+        ttk.Checkbutton(holidays, text="Enable holiday themes", variable=holiday_enabled).pack(anchor="w")
+        choices = tk.Frame(holidays, bg=BG)
+        choices.pack(fill="x", pady=(4, 0))
+        titles = {title: theme for theme, (title, _) in HOLIDAY_THEMES.items()}
+        holiday_choices = {}
+        for index, (title, theme) in enumerate(titles.items()):
+            selected = tk.BooleanVar(value=theme in self.enabled_holidays)
+            holiday_choices[theme] = selected
+            row, column = divmod(index, 2)
+            ttk.Checkbutton(choices, text=title, variable=selected).grid(row=row, column=column, sticky="w",
+                                                                        padx=(0, 14))
+
+        preview_controls = tk.Frame(holidays, bg=BG)
+        preview_controls.pack(fill="x", pady=(6, 0))
+        preview_theme = ttk.Combobox(preview_controls, values=tuple(titles), state="readonly", width=18)
+        preview_theme.current(0)
+        preview_theme.pack(side="left")
+        theme_preview = tk.Canvas(holidays, height=98, bg=SCREEN, highlightthickness=0)
+        preview_caption = theme_preview.create_text(0, 0, text="Theme preview", fill=MUTED, font=(FONT, 10))
+
+        def render_theme_preview(event=None):
+            width, height = theme_preview.winfo_width(), theme_preview.winfo_height()
+            theme_preview.coords(preview_caption, width / 2, height / 2)
+            draw_holiday_trim(theme_preview, titles[preview_theme.get()])
+
+        def show_theme_preview():
+            theme_preview.pack(fill="x", pady=(6, 0))
+            render_theme_preview()
+
+        theme_preview.bind("<Configure>", render_theme_preview)
+        preview_theme.bind("<<ComboboxSelected>>", render_theme_preview)
+        ttk.Button(preview_controls, text="Preview", command=show_theme_preview).pack(side="left", padx=(8, 0))
+
         label(panel, "FFmpeg", size=12, bold=True).pack(anchor="w", pady=(12, 0))
         label(panel, "Camera Wall uses FFmpeg to open the video feeds.",
               color=MUTED).pack(anchor="w", pady=(5, 6))
@@ -2331,11 +2529,13 @@ class Wall:
                 self.ffmpeg_path, self.recording_folder,
                 (self.desktop_fps, self.recording_fps, self.mobile_fps), self.prefer_nvenc,
             )
+            selected_holidays = [theme for theme, choice in holiday_choices.items() if choice.get()]
             try:
                 atomic_text(PERFORMANCE_PATH, json.dumps({
                     **dict(zip(("desktop_fps", "recording_fps", "mobile_fps"), rates)),
                     "buffer_desktop": buffer_desktop.get(),
                     "sidebar_mode": sidebar_mode.get(),
+                    "holiday_themes": {"enabled": holiday_enabled.get(), "selected": selected_holidays},
                     "prefer_nvenc": prefer_nvenc.get()}))
             except OSError:
                 messagebox.showerror("Setup", "Could not save performance settings.", parent=dialog)
@@ -2369,6 +2569,9 @@ class Wall:
                 self.sidebar_mode = sidebar_mode.get()
                 self.set_sidebar_width(self.sidebar_target_width)
                 self.arrange()
+            self.holiday_themes_enabled = holiday_enabled.get()
+            self.enabled_holidays = set(selected_holidays)
+            self.refresh_holiday_theme(force=True)
             dialog.destroy()
 
         ttk.Button(row, text="Browse…", command=browse).pack(side="left", padx=(8, 0))

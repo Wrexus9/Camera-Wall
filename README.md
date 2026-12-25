@@ -113,6 +113,10 @@ python3 -m venv .venv
 - In **Edit**, choose a group or type a new group name. **Automatic** puts Tapo cameras in **Security**, Creality and FlashForge presets in **Printers**, and Android phones and custom URLs in **Ungrouped**. Assign a printer using a custom URL to **Printers** manually.
 - Hiding a group pauses cameras that only display live video. Cameras with motion recording enabled stay connected and can save clips in the background.
 
+## Holiday themes
+
+In **Setup → Holiday themes**, turn on the feature and check the holidays you want. It starts off. Choose a theme from the preview menu to try it on any date. Enabled themes appear automatically around desktop camera tiles using the PC's local date. Thanksgiving follows the U.S. calendar, and Easter follows the Western Gregorian calendar. The decorations are drawn separately from the video and recordings.
+
 
 ## App updates and support
 
